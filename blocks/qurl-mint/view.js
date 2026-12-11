@@ -54,21 +54,21 @@
 			} );
 		}
 
-		apiFetch( '/mint/status?endpoint=' + encodeURIComponent( endpoint ) )
+		apiFetch( '/qurls/status?endpoint=' + encodeURIComponent( endpoint ) )
 			.then( function ( data ) {
 				if ( data && data.has_active ) {
-					setStatus( i18n.alreadyGenerated || 'You already have a qURL. Make another if you need a new one.' );
+					setStatus( i18n.alreadyGenerated || 'You already have an active qURL. Create another if you need a new link.' );
 				}
 			} )
 			.catch( function () {
-				// Silent — user can click generate.
+				// Silent — the button still works.
 			} );
 
 		button.addEventListener( 'click', function () {
 			button.disabled = true;
-			setStatus( i18n.generating || 'Minting…' );
+			setStatus( i18n.generating || 'Creating qURL…' );
 
-			apiFetch( '/mint', {
+			apiFetch( '/qurls', {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',
@@ -95,7 +95,7 @@
 					navigator.clipboard.writeText( linkInput.value ).then( function () {
 						copyBtn.textContent = i18n.copied || 'Copied!';
 						setTimeout( function () {
-							copyBtn.textContent = i18n.copyLabel || 'Copy qURL';
+							copyBtn.textContent = i18n.copyLabel || 'Copy qURL link';
 						}, 2000 );
 					} ).catch( function () {
 						setStatus( i18n.copyFail || 'Copy failed.', true );

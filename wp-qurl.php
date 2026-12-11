@@ -2,8 +2,8 @@
 /**
  * Plugin Name:       WP qURL
  * Plugin URI:        https://layerv.ai/docs/
- * Description:       Protect pages with private qURL links. Visitors need a link from you to see them.
- * Version:           1.5.22
+ * Description:       Protect pages as LayerV resources. A protected page opens only through an authorized qURL (access link).
+ * Version:           1.6.3
  * Requires at least: 6.3
  * Requires PHP:      8.0
  * Author:            Justin Greer
@@ -21,12 +21,12 @@ defined( 'ABSPATH' ) || exit;
 /**
  * Plugin version.
  */
-define( 'WP_QURL_VERSION', '1.5.22' );
+define( 'WP_QURL_VERSION', '1.6.3' );
 
 /**
  * Independent database schema version.
  */
-define( 'WP_QURL_DB_VERSION', '1.5.2' );
+define( 'WP_QURL_DB_VERSION', '1.6.0' );
 
 /**
  * Plugin root file path.

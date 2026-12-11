@@ -20,14 +20,17 @@ class Capabilities {
 	const MANAGE = 'manage_qurls';
 
 	/**
-	 * Capability for minting qURLs.
+	 * Capability for creating qURLs in the admin.
 	 */
 	const CREATE = 'create_qurls';
 
 	/**
-	 * Capability for frontend self-service minting.
+	 * Capability for creating a qURL for yourself with the frontend block.
+	 *
+	 * The stored capability name predates the current terminology and is kept
+	 * so existing roles keep working.
 	 */
-	const MINT_SELF = 'mint_qurl_self';
+	const SELF_SERVICE = 'mint_qurl_self';
 
 	/**
 	 * Register capabilities on admin init (idempotent).
@@ -44,21 +47,21 @@ class Capabilities {
 		if ( $admin ) {
 			$admin->add_cap( self::MANAGE );
 			$admin->add_cap( self::CREATE );
-			$admin->add_cap( self::MINT_SELF );
+			$admin->add_cap( self::SELF_SERVICE );
 		}
 
 		foreach ( array( 'editor', 'author' ) as $role_slug ) {
 			$role = get_role( $role_slug );
 			if ( $role ) {
 				$role->add_cap( self::CREATE );
-				$role->add_cap( self::MINT_SELF );
+				$role->add_cap( self::SELF_SERVICE );
 			}
 		}
 
-		foreach ( Settings::get_frontend_mint_roles() as $role_slug ) {
+		foreach ( Settings::get_self_service_roles() as $role_slug ) {
 			$role = get_role( $role_slug );
 			if ( $role ) {
-				$role->add_cap( self::MINT_SELF );
+				$role->add_cap( self::SELF_SERVICE );
 			}
 		}
 	}
@@ -82,18 +85,20 @@ class Capabilities {
 	}
 
 	/**
-	 * Check whether the current user can mint a self-service qURL on the frontend.
+	 * Check whether the current user can create a qURL for themselves with the frontend block.
 	 *
 	 * @return bool
 	 */
-	public static function current_user_can_mint_self() {
-		$allowed = current_user_can( self::MINT_SELF );
+	public static function current_user_can_self_serve() {
+		$allowed = current_user_can( self::SELF_SERVICE );
 
 		/**
-		 * Filter whether the current user may mint a frontend qURL.
+		 * Filter whether the current user may create a frontend qURL.
 		 *
 		 * @param bool $allowed Default capability check result.
 		 */
-		return (bool) apply_filters( 'wp_qurl_user_can_mint_self', $allowed );
+		$allowed = apply_filters( 'wp_qurl_user_can_self_serve', $allowed );
+
+		return (bool) apply_filters_deprecated( 'wp_qurl_user_can_mint_self', array( $allowed ), '1.6.0', 'wp_qurl_user_can_self_serve' );
 	}
 }

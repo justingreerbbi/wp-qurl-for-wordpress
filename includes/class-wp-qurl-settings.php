@@ -226,17 +226,17 @@ class Settings {
 
 		$settings = array(
 			'api_base_url'             => esc_url_raw( $input['api_base_url'] ?? $current['api_base_url'] ),
-			'default_expires_in'       => sanitize_text_field( $input['default_expires_in'] ?? $current['default_expires_in'] ),
-			'default_session_duration' => sanitize_text_field( $input['default_session_duration'] ?? $current['default_session_duration'] ),
+			'default_expires_in'       => self::sanitize_duration( $input['default_expires_in'] ?? '', $current['default_expires_in'], MINUTE_IN_SECONDS, 30 * DAY_IN_SECONDS ),
+			'default_session_duration' => self::sanitize_duration( $input['default_session_duration'] ?? '', $current['default_session_duration'], 1, DAY_IN_SECONDS ),
 			'default_one_time_use'     => ! empty( $input['default_one_time_use'] ),
-			'default_max_sessions'     => absint( $input['default_max_sessions'] ?? $current['default_max_sessions'] ),
+			'default_max_sessions'     => min( 1000, absint( $input['default_max_sessions'] ?? $current['default_max_sessions'] ) ),
 			'enable_webhook_logging'   => ! empty( $input['enable_webhook_logging'] ),
 			'webhook_secret'           => $current['webhook_secret'],
 			'webhook_token'            => sanitize_text_field( $current['webhook_token'] ),
 			'layerv_webhook_id'        => $current['layerv_webhook_id'],
 			'webhook_events'           => $current['webhook_events'],
-			'frontend_block_expires_in'       => sanitize_text_field( $input['frontend_block_expires_in'] ?? $current['frontend_block_expires_in'] ),
-			'frontend_block_session_duration' => sanitize_text_field( $input['frontend_block_session_duration'] ?? $current['frontend_block_session_duration'] ),
+			'frontend_block_expires_in'       => self::sanitize_duration( $input['frontend_block_expires_in'] ?? '', $current['frontend_block_expires_in'], MINUTE_IN_SECONDS, 30 * DAY_IN_SECONDS ),
+			'frontend_block_session_duration' => self::sanitize_duration( $input['frontend_block_session_duration'] ?? '', $current['frontend_block_session_duration'], 1, DAY_IN_SECONDS ),
 			'frontend_mint_daily_limit'       => absint( $input['frontend_mint_daily_limit'] ?? $current['frontend_mint_daily_limit'] ),
 			'frontend_allowed_hosts'          => self::sanitize_hosts_text( $input['frontend_allowed_hosts'] ?? $current['frontend_allowed_hosts'] ),
 			'frontend_mint_roles'             => self::sanitize_roles( $input['frontend_mint_roles'] ?? array() ),
@@ -276,7 +276,7 @@ class Settings {
 	 * Public webhook URL LayerV should POST to.
 	 *
 	 * Uses a front-end query argument rather than /wp-json so plugins
-	 * that disable the REST API cannot drop qurl.accessed deliveries.
+	 * that disable the REST API cannot drop webhook deliveries.
 	 *
 	 * @return string
 	 */
@@ -317,7 +317,23 @@ class Settings {
 	}
 
 	/**
-	 * Additional allowed hosts for frontend minting (one hostname per line).
+	 * Keep a duration only when LayerV would accept it.
+	 *
+	 * @param mixed  $value    Submitted value such as 15m, 1h or 7d.
+	 * @param string $fallback Value used when the submitted one is not valid.
+	 * @param int    $min      Minimum seconds.
+	 * @param int    $max      Maximum seconds.
+	 * @return string
+	 */
+	public static function sanitize_duration( $value, $fallback, $min, $max ) {
+		$value   = sanitize_text_field( (string) $value );
+		$seconds = Service::parse_duration( $value );
+
+		return ( $seconds >= $min && $seconds <= $max ) ? $value : (string) $fallback;
+	}
+
+	/**
+	 * Additional hosts a frontend qURL may target (one hostname per line).
 	 *
 	 * @return array
 	 */
@@ -335,11 +351,11 @@ class Settings {
 	}
 
 	/**
-	 * Roles that receive the mint_qurl_self capability.
+	 * Roles that may create a qURL for themselves with the frontend block.
 	 *
 	 * @return array
 	 */
-	public static function get_frontend_mint_roles() {
+	public static function get_self_service_roles() {
 		$roles = self::get( 'frontend_mint_roles', array( 'subscriber', 'contributor' ) );
 		return self::sanitize_roles( $roles );
 	}

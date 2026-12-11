@@ -27,8 +27,6 @@ class Activator {
 		if ( ! wp_next_scheduled( 'wp_qurl_cleanup' ) ) {
 			wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', 'wp_qurl_cleanup' );
 		}
-
-		flush_rewrite_rules();
 	}
 
 	/**
@@ -36,6 +34,6 @@ class Activator {
 	 */
 	public static function deactivate() {
 		wp_clear_scheduled_hook( 'wp_qurl_cleanup' );
-		flush_rewrite_rules();
+		wp_clear_scheduled_hook( 'wp_qurl_sync_origin' );
 	}
 }

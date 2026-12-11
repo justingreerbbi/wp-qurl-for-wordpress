@@ -25,9 +25,9 @@ class Admin {
 	const DASHBOARD_STATUS_FILTER_META = 'wp_qurl_dashboard_status_filter';
 
 	/**
-	 * Transient prefix for a one-time minted portal URL.
+	 * Transient prefix for the one-time display of a new qURL link.
 	 */
-	const PORTAL_FLASH_PREFIX = 'wp_qurl_portal_flash_';
+	const QURL_LINK_FLASH_PREFIX = 'wp_qurl_link_flash_';
 
 	/**
 	 * Singleton instance.
@@ -94,8 +94,8 @@ class Admin {
 
 		add_submenu_page(
 			self::MENU_SLUG,
-			__( 'Dashboard', 'wp-qurl' ),
-			__( 'Dashboard', 'wp-qurl' ),
+			__( 'Resources', 'wp-qurl' ),
+			__( 'Resources', 'wp-qurl' ),
 			$cap,
 			self::MENU_SLUG,
 			array( $this, 'render_dashboard' )
@@ -103,8 +103,8 @@ class Admin {
 
 		add_submenu_page(
 			self::MENU_SLUG,
-			__( 'Mint qURL', 'wp-qurl' ),
-			__( 'Mint qURL', 'wp-qurl' ),
+			__( 'Create qURL', 'wp-qurl' ),
+			__( 'Create qURL', 'wp-qurl' ),
 			Capabilities::CREATE,
 			self::MENU_SLUG . '-create',
 			array( $this, 'render_create' )
@@ -112,8 +112,8 @@ class Admin {
 
 		add_submenu_page(
 			self::MENU_SLUG,
-			__( 'Access Log', 'wp-qurl' ),
-			__( 'Access Log', 'wp-qurl' ),
+			__( 'Access log', 'wp-qurl' ),
+			__( 'Access log', 'wp-qurl' ),
 			$cap,
 			self::MENU_SLUG . '-access-log',
 			array( $this, 'render_access_log' )
@@ -142,8 +142,8 @@ class Admin {
 		// Hidden page for resource detail (linked from dashboard).
 		add_submenu_page(
 			null,
-			__( 'Resource Detail', 'wp-qurl' ),
-			__( 'Resource Detail', 'wp-qurl' ),
+			__( 'Resource', 'wp-qurl' ),
+			__( 'Resource', 'wp-qurl' ),
 			$cap,
 			self::MENU_SLUG . '-resource',
 			array( $this, 'render_resource_detail' )
@@ -182,8 +182,8 @@ class Admin {
 			'wp-qurl-admin',
 			'wpQurlAdmin',
 			array(
-				'copySuccess' => __( 'Copied to clipboard!', 'wp-qurl' ),
-				'copyFail'    => __( 'Failed to copy.', 'wp-qurl' ),
+				'copySuccess' => __( 'Copied.', 'wp-qurl' ),
+				'copyFail'    => __( 'Copy failed. Select the qURL link and copy it yourself.', 'wp-qurl' ),
 			)
 		);
 	}
@@ -205,17 +205,23 @@ class Admin {
 			case 'create_qurl':
 				$this->action_create_qurl();
 				break;
-			case 'mint_link':
-				$this->action_mint_link();
+			case 'create_resource_qurl':
+				$this->action_create_resource_qurl();
 				break;
 			case 'revoke_resource':
 				$this->action_revoke_resource();
 				break;
-			case 'revoke_token':
-				$this->action_revoke_token();
+			case 'revoke_qurl':
+				$this->action_revoke_qurl();
 				break;
-			case 'extend_token':
-				$this->action_extend_token();
+			case 'extend_qurl':
+				$this->action_extend_qurl();
+				break;
+			case 'sync_protection':
+				$this->action_sync_protection();
+				break;
+			case 'rotate_origin_secret':
+				$this->action_rotate_origin_secret();
 				break;
 			case 'test_connection':
 				$this->action_test_connection();
@@ -366,7 +372,7 @@ class Admin {
 	}
 
 	/**
-	 * Mint a new qURL via the LayerV API.
+	 * Create a qURL for a target URL, registering its resource when needed.
 	 */
 	private function action_create_qurl() {
 		if ( ! Capabilities::current_user_can_create() ) {
@@ -376,20 +382,10 @@ class Admin {
 		check_admin_referer( 'wp_qurl_create' );
 
 		$target_url = esc_url_raw( wp_unslash( $_POST['target_url'] ?? '' ) );
-		if (
-			empty( $target_url )
-			|| ! wp_http_validate_url( $target_url )
-			|| 'https' !== strtolower( (string) wp_parse_url( $target_url, PHP_URL_SCHEME ) )
-		) {
-			$this->redirect_with_notice(
-				admin_url( 'admin.php?page=' . self::MENU_SLUG . '-create' ),
-				'invalid_url',
-				'error'
-			);
-		}
 
-		$body = array(
+		$args = array(
 			'target_url'       => $target_url,
+			'name'             => sanitize_text_field( wp_unslash( $_POST['name'] ?? '' ) ),
 			'expires_in'       => sanitize_text_field( wp_unslash( $_POST['expires_in'] ?? Settings::get( 'default_expires_in' ) ) ),
 			'session_duration' => sanitize_text_field( wp_unslash( $_POST['session_duration'] ?? Settings::get( 'default_session_duration' ) ) ),
 			'one_time_use'     => ! empty( $_POST['one_time_use'] ),
@@ -398,52 +394,86 @@ class Admin {
 			'description'      => sanitize_textarea_field( wp_unslash( $_POST['description'] ?? '' ) ),
 		);
 
-		$service = new Service();
-		$result  = $service->mint( $body, Service::CONTEXT_ADMIN );
+		$result = ( new Service() )->create_qurl( $args, Service::CONTEXT_ADMIN );
 
 		if ( is_wp_error( $result ) ) {
 			$this->notice( 'error', $result->get_error_message() );
-			wp_safe_redirect( admin_url( 'admin.php?page=' . self::MENU_SLUG . '-create' ) );
+			wp_safe_redirect(
+				add_query_arg(
+					array(
+						'page'       => self::MENU_SLUG . '-create',
+						'target_url' => rawurlencode( $target_url ),
+					),
+					admin_url( 'admin.php' )
+				)
+			);
 			exit;
 		}
 
-		$path_id = Database::resource_id( $result['crid'] ?? ( $result['resource_id'] ?? '' ) );
-		self::stash_portal_link( $result['qurl_link'] ?? '' );
+		// A qURL to a page on this site that is not protected does not lock anything.
+		if ( empty( $result['page_id'] ) && Service::is_site_url( $target_url ) ) {
+			$this->notice(
+				'warning',
+				__( 'The qURL was created, but its target is not a qURL-protected page on this site, so anyone can still open that URL directly. Turn on “Protect this page with qURL” in the page editor.', 'wp-qurl' )
+			);
+		}
 
-		$redirect = add_query_arg(
-			array(
-				'page'        => self::MENU_SLUG . '-resource',
-				'resource_id' => rawurlencode( $path_id ),
-				'created'     => '1',
-			),
-			admin_url( 'admin.php' )
+		self::stash_qurl_link( $result['qurl_link'] ?? '' );
+
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'page'        => self::MENU_SLUG . '-resource',
+					'resource_id' => rawurlencode( Database::path_id( $result['crid'] ?? ( $result['resource_id'] ?? '' ) ) ),
+					'created'     => '1',
+				),
+				admin_url( 'admin.php' )
+			)
 		);
-
-		wp_safe_redirect( $redirect );
 		exit;
 	}
 
 	/**
-	 * Mint a new qURL for an existing resource.
+	 * Create another qURL for an existing resource.
 	 *
-	 * Uses POST /v1/resources/{id}/qurls so additional links share the same CRID.
+	 * Uses POST /v1/resources/{id}/qurls, so every qURL shares the resource's CRID.
 	 */
-	private function action_mint_link() {
+	private function action_create_resource_qurl() {
 		if ( ! Capabilities::current_user_can_create() ) {
 			wp_die( esc_html__( 'Unauthorized.', 'wp-qurl' ) );
 		}
 
-		check_admin_referer( 'wp_qurl_mint_link' );
+		check_admin_referer( 'wp_qurl_create_resource_qurl' );
 
 		$resource_id = sanitize_text_field( wp_unslash( $_POST['resource_id'] ?? '' ) );
-		$target_url  = esc_url_raw( wp_unslash( $_POST['target_url'] ?? '' ) );
 
 		if ( ! $this->current_user_can_access_resource( $resource_id ) ) {
 			wp_die( esc_html__( 'You do not have permission to access this resource.', 'wp-qurl' ), '', array( 'response' => 403 ) );
 		}
 
+		$redirect_args = array(
+			'page'        => self::MENU_SLUG . '-resource',
+			'resource_id' => rawurlencode( $resource_id ),
+		);
+
+		// The target URL comes from this site's own records, never from the form.
+		$known      = Database::get_qurls(
+			array(
+				'resource_id' => $resource_id,
+				'per_page'    => 1,
+			)
+		);
+		$target_url = ! empty( $known['items'][0]->target_url ) ? $known['items'][0]->target_url : '';
+
+		if ( '' === $target_url ) {
+			$this->notice( 'error', __( 'This resource has no qURL created from this site, so its target URL is unknown here.', 'wp-qurl' ) );
+			wp_safe_redirect( add_query_arg( $redirect_args, admin_url( 'admin.php' ) ) );
+			exit;
+		}
+
 		$args = array(
 			'target_url' => $target_url,
+			'crid'       => Database::path_id( $resource_id ),
 		);
 		if ( ! empty( $_POST['expires_in'] ) ) {
 			$args['expires_in'] = sanitize_text_field( wp_unslash( $_POST['expires_in'] ) );
@@ -452,23 +482,17 @@ class Admin {
 			$args['label'] = sanitize_text_field( wp_unslash( $_POST['label'] ) );
 		}
 
-		$result = ( new Service() )->mint_for_resource( $resource_id, $args, Service::CONTEXT_ADMIN );
-
-		$redirect_args = array(
-			'page'        => self::MENU_SLUG . '-resource',
-			'resource_id' => rawurlencode( $resource_id ),
-		);
+		$result = ( new Service() )->create_qurl( $args, Service::CONTEXT_ADMIN );
 
 		if ( is_wp_error( $result ) ) {
 			$this->notice( 'error', $result->get_error_message() );
 		} else {
-			$path_id = Database::resource_id( $result['crid'] ?? ( $result['resource_id'] ?? $resource_id ) );
+			$path_id = Database::path_id( $result['crid'] ?? ( $result['resource_id'] ?? $resource_id ) );
 			if ( $path_id ) {
 				$redirect_args['resource_id'] = rawurlencode( $path_id );
 			}
-			self::stash_portal_link( $result['qurl_link'] ?? '' );
+			self::stash_qurl_link( $result['qurl_link'] ?? '' );
 			$redirect_args['created'] = '1';
-			$this->notice( 'success', __( 'Your qURL is ready. Copy it now — it will not be shown again.', 'wp-qurl' ) );
 		}
 
 		wp_safe_redirect( add_query_arg( $redirect_args, admin_url( 'admin.php' ) ) );
@@ -478,26 +502,26 @@ class Admin {
 	/**
 	 * Extend an existing qURL's expiration.
 	 */
-	private function action_extend_token() {
+	private function action_extend_qurl() {
 		if ( ! Capabilities::current_user_can_create() ) {
 			wp_die( esc_html__( 'Unauthorized.', 'wp-qurl' ) );
 		}
 
-		check_admin_referer( 'wp_qurl_extend_token' );
+		check_admin_referer( 'wp_qurl_extend_qurl' );
 
 		$resource_id = sanitize_text_field( wp_unslash( $_POST['resource_id'] ?? '' ) );
 		$local_id    = absint( $_POST['local_id'] ?? 0 );
 		$extend_by   = sanitize_text_field( wp_unslash( $_POST['extend_by'] ?? '24h' ) );
 
-		if ( ! $this->current_user_can_access_resource( $resource_id ) ) {
-			wp_die( esc_html__( 'You do not have permission to access this resource.', 'wp-qurl' ), '', array( 'response' => 403 ) );
+		if ( ! $this->current_user_can_access_resource( $resource_id ) || ! $this->current_user_owns_qurl( $local_id, $resource_id ) ) {
+			wp_die( esc_html__( 'You do not have permission to change this qURL.', 'wp-qurl' ), '', array( 'response' => 403 ) );
 		}
 
-		$result = Service::extend_token( $local_id, $extend_by );
+		$result = Service::extend_qurl( $local_id, $extend_by );
 		if ( is_wp_error( $result ) ) {
 			$this->notice( 'error', $result->get_error_message() );
 		} else {
-			$this->notice( 'success', __( 'Link expiration updated.', 'wp-qurl' ) );
+			$this->notice( 'success', __( 'qURL extended. The qURL link itself did not change.', 'wp-qurl' ) );
 		}
 
 		wp_safe_redirect(
@@ -513,7 +537,7 @@ class Admin {
 	}
 
 	/**
-	 * Revoke an entire resource.
+	 * Revoke a resource and all its qURLs.
 	 */
 	private function action_revoke_resource() {
 		if ( ! Capabilities::current_user_can_manage() ) {
@@ -528,7 +552,7 @@ class Admin {
 		if ( is_wp_error( $result ) ) {
 			$this->notice( 'error', $result->get_error_message() );
 		} else {
-			$this->notice( 'success', __( 'All qURLs for this page were revoked.', 'wp-qurl' ) );
+			$this->notice( 'success', __( 'Resource revoked. All its qURLs stopped working.', 'wp-qurl' ) );
 		}
 
 		wp_safe_redirect( admin_url( 'admin.php?page=' . self::MENU_SLUG ) );
@@ -536,37 +560,27 @@ class Admin {
 	}
 
 	/**
-	 * Revoke a single qURL token.
+	 * Revoke a single qURL.
 	 */
-	private function action_revoke_token() {
+	private function action_revoke_qurl() {
 		if ( ! Capabilities::current_user_can_create() ) {
 			wp_die( esc_html__( 'Unauthorized.', 'wp-qurl' ) );
 		}
 
-		check_admin_referer( 'wp_qurl_revoke_token' );
+		check_admin_referer( 'wp_qurl_revoke_qurl' );
 
 		$resource_id = sanitize_text_field( wp_unslash( $_POST['resource_id'] ?? '' ) );
 		$local_id    = absint( $_POST['local_id'] ?? 0 );
-		$token       = Database::get_token( $local_id );
 
-		if ( ! $this->current_user_can_access_resource( $resource_id ) ) {
-			wp_die( esc_html__( 'You do not have permission to access this resource.', 'wp-qurl' ), '', array( 'response' => 403 ) );
+		if ( ! $this->current_user_can_access_resource( $resource_id ) || ! $this->current_user_owns_qurl( $local_id, $resource_id ) ) {
+			wp_die( esc_html__( 'You do not have permission to change this qURL.', 'wp-qurl' ), '', array( 'response' => 403 ) );
 		}
 
-		$owns_token = $token
-			&& (
-				Capabilities::current_user_can_manage()
-				|| get_current_user_id() === (int) $token->created_by
-			);
-		if ( ! $owns_token ) {
-			wp_die( esc_html__( 'The selected qURL is invalid.', 'wp-qurl' ), '', array( 'response' => 403 ) );
-		}
-
-		$result = Service::revoke_token( $local_id );
+		$result = Service::revoke_qurl( $local_id );
 		if ( is_wp_error( $result ) ) {
 			$this->notice( 'error', $result->get_error_message() );
 		} else {
-			$this->notice( 'success', __( 'qURL revoked.', 'wp-qurl' ) );
+			$this->notice( 'success', __( 'qURL revoked. Its open sessions were ended.', 'wp-qurl' ) );
 		}
 
 		wp_safe_redirect(
@@ -579,6 +593,87 @@ class Admin {
 			)
 		);
 		exit;
+	}
+
+	/**
+	 * Register every protected page that LayerV cannot serve yet.
+	 */
+	private function action_sync_protection() {
+		if ( ! Capabilities::current_user_can_manage() ) {
+			wp_die( esc_html__( 'Unauthorized.', 'wp-qurl' ) );
+		}
+
+		check_admin_referer( 'wp_qurl_sync_protection' );
+
+		$report = ( new Service() )->sync_protected_pages();
+		update_option( Service::SYNC_OPTION, array_merge( $report, array( 'time' => time() ) ), false );
+
+		if ( $report['failed'] ) {
+			$this->notice(
+				'error',
+				sprintf(
+					/* translators: 1: number of pages registered, 2: number of pages that failed, 3: first error message */
+					__( '%1$d page(s) registered with LayerV, %2$d failed. First error: %3$s', 'wp-qurl' ),
+					$report['synced'],
+					count( $report['failed'] ),
+					reset( $report['failed'] )
+				)
+			);
+		} else {
+			$this->notice(
+				'success',
+				sprintf(
+					/* translators: %d: number of pages registered */
+					__( '%d protected page(s) registered with LayerV.', 'wp-qurl' ),
+					$report['synced']
+				)
+			);
+		}
+
+		wp_safe_redirect( admin_url( 'admin.php?page=' . self::MENU_SLUG ) );
+		exit;
+	}
+
+	/**
+	 * Rotate the origin header secret of one protected page.
+	 */
+	private function action_rotate_origin_secret() {
+		if ( ! Capabilities::current_user_can_manage() ) {
+			wp_die( esc_html__( 'Unauthorized.', 'wp-qurl' ) );
+		}
+
+		check_admin_referer( 'wp_qurl_rotate_origin_secret' );
+
+		$result = ( new Service() )->rotate_origin_secret( absint( $_POST['page_id'] ?? 0 ) );
+		if ( is_wp_error( $result ) ) {
+			$this->notice( 'error', $result->get_error_message() );
+		} else {
+			$this->notice( 'success', __( 'Origin header secret rotated. Existing qURLs keep working.', 'wp-qurl' ) );
+		}
+
+		wp_safe_redirect( admin_url( 'admin.php?page=' . self::MENU_SLUG ) );
+		exit;
+	}
+
+	/**
+	 * Whether the current user may change a qURL: managers, or its creator.
+	 *
+	 * @param int    $local_id    Local qURL row ID.
+	 * @param string $resource_id CRID or public key the request names.
+	 * @return bool
+	 */
+	private function current_user_owns_qurl( $local_id, $resource_id ) {
+		$qurl = Database::get_qurl( $local_id );
+		if ( ! $qurl ) {
+			return false;
+		}
+
+		// The qURL must belong to the resource the request was authorized for.
+		if ( ! in_array( $resource_id, array( $qurl->crid, $qurl->resource_id ), true ) ) {
+			return false;
+		}
+
+		return Capabilities::current_user_can_manage() || get_current_user_id() === (int) $qurl->created_by;
 	}
 
 	/**
@@ -616,9 +711,9 @@ class Admin {
 	 * Check whether the current user may access a LayerV resource.
 	 *
 	 * Managers may access all resources. Other users may access only resources
-	 * represented by one of their locally stored qURL tokens.
+	 * they created a qURL for.
 	 *
-	 * @param string $resource_id LayerV resource ID.
+	 * @param string $resource_id CRID or resource public key.
 	 * @return bool
 	 */
 	private function current_user_can_access_resource( $resource_id ) {
@@ -634,7 +729,7 @@ class Admin {
 	 */
 	public function render_notices() {
 		$screen = get_current_screen();
-		if ( ! $screen || false === strpos( $screen->id, self::MENU_SLUG ) ) {
+		if ( ! $screen || ( false === strpos( $screen->id, self::MENU_SLUG ) && 'page' !== $screen->id ) ) {
 			return;
 		}
 
@@ -662,7 +757,7 @@ class Admin {
 	private function get_notice_messages() {
 		return array(
 			'settings_saved' => __( 'Settings saved.', 'wp-qurl' ),
-			'invalid_url'    => __( 'Enter a page URL that starts with https://.', 'wp-qurl' ),
+			'invalid_url'    => __( 'Enter a target URL that starts with https://.', 'wp-qurl' ),
 		);
 	}
 
@@ -678,7 +773,7 @@ class Admin {
 		if ( ! Capabilities::current_user_can_manage() ) {
 			$local_args['created_by'] = get_current_user_id();
 		}
-		$local_groups   = Database::get_grouped_by_target( $local_args );
+		$local_groups   = Database::get_grouped_by_resource( $local_args );
 		$status_filter  = $this->get_dashboard_status_filter();
 		$dashboard_rows = $this->build_dashboard_rows( $local_groups );
 		$status_counts  = $this->count_dashboard_statuses( $dashboard_rows );
@@ -693,8 +788,32 @@ class Admin {
 				'status_labels'   => $this->get_dashboard_status_labels(),
 				'total_row_count' => count( $dashboard_rows ),
 				'configured'      => Settings::is_configured(),
+				'protected_pages' => Capabilities::current_user_can_manage() ? $this->get_protected_page_rows() : array(),
 			)
 		);
+	}
+
+	/**
+	 * Protected pages and whether LayerV can currently serve each one.
+	 *
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function get_protected_page_rows() {
+		$rows = array();
+
+		foreach ( Page_Meta::protected_page_ids() as $page_id ) {
+			$rows[] = array(
+				'page_id'      => $page_id,
+				'title'        => get_the_title( $page_id ),
+				'permalink'    => get_permalink( $page_id ),
+				'edit_url'     => get_edit_post_link( $page_id, 'raw' ),
+				'crid'         => Page_Meta::crid( $page_id ),
+				'synced'       => Service::page_is_synced( $page_id ),
+				'active_qurls' => count( Database::get_active_qurls_for_page( $page_id ) ),
+			);
+		}
+
+		return $rows;
 	}
 
 	/**
@@ -707,29 +826,47 @@ class Admin {
 
 		$resource_id = sanitize_text_field( wp_unslash( $_GET['resource_id'] ?? '' ) );
 		$tab         = sanitize_key( wp_unslash( $_GET['tab'] ?? 'qurls' ) );
-		if ( 'sessions' === $tab ) {
+		if ( ! in_array( $tab, array( 'qurls', 'access-log' ), true ) ) {
 			$tab = 'qurls';
 		}
 
 		if ( empty( $resource_id ) ) {
-			wp_die( esc_html__( 'Resource ID is required.', 'wp-qurl' ) );
+			wp_die( esc_html__( 'A CRID is required.', 'wp-qurl' ) );
 		}
 
 		if ( ! $this->current_user_can_access_resource( $resource_id ) ) {
 			wp_die( esc_html__( 'You do not have permission to access this resource.', 'wp-qurl' ), '', array( 'response' => 403 ) );
 		}
 
-		$resource  = null;
-		$api_error = '';
-		$path_id   = Database::resource_id( $resource_id );
+		$resource     = null;
+		$remote_qurls = array();
+		$api_error    = '';
+		$path_id      = Database::path_id( $resource_id );
 
 		if ( Settings::is_configured() ) {
-			$resource = $this->api->get_resource( $path_id );
-			if ( is_wp_error( $resource ) ) {
-				if ( ! Service::is_already_gone( $resource ) ) {
-					$api_error = $resource->get_error_message();
+			$detail = $this->api->get_resource( $path_id );
+			if ( is_wp_error( $detail ) ) {
+				if ( ! Service::is_resource_gone( $detail ) ) {
+					$api_error = $detail->get_error_message();
 				}
-				$resource = null;
+			} else {
+				$resource     = is_array( $detail['resource'] ?? null ) ? $detail['resource'] : null;
+				$remote_qurls = is_array( $detail['qurls'] ?? null ) ? $detail['qurls'] : array();
+
+				// The detail response previews at most 100 qURLs; page through the rest.
+				if ( count( $remote_qurls ) >= 100 ) {
+					$all = $this->api->list_qurls( $path_id );
+					if ( ! is_wp_error( $all ) ) {
+						$remote_qurls = $all;
+					}
+				}
+
+				Service::apply_qurl_summaries( $path_id, $remote_qurls );
+
+				// A revoked resource has no working qURLs, whatever a missed webhook left here.
+				if ( $resource && 'revoked' === ( $resource['status'] ?? '' ) ) {
+					Database::mark_qurls( $path_id, '', 'revoked' );
+				}
 			}
 		}
 
@@ -740,7 +877,14 @@ class Admin {
 		if ( ! Capabilities::current_user_can_manage() ) {
 			$local_args['created_by'] = get_current_user_id();
 		}
-		$local_tokens = Database::get_tokens( $local_args );
+		$local_qurls = Database::get_qurls( $local_args );
+
+		$use_counts = array();
+		foreach ( $remote_qurls as $summary ) {
+			if ( is_array( $summary ) && ! empty( $summary['qurl_id'] ) && isset( $summary['use_count'] ) ) {
+				$use_counts[ $summary['qurl_id'] ] = (int) $summary['use_count'];
+			}
+		}
 
 		$access_log = Database::get_access_log(
 			array(
@@ -749,54 +893,63 @@ class Admin {
 			)
 		);
 
+		$page_ids = Page_Meta::page_ids_for_crid( $path_id );
+
 		$this->render_view(
 			'resource-detail',
 			array(
 				'resource_id'  => $resource_id,
-				'resource'     => is_array( $resource ) ? $resource : null,
-				'local_tokens' => $local_tokens['items'],
+				'resource'     => $resource,
+				'local_qurls'  => $local_qurls['items'],
+				'use_counts'   => $use_counts,
 				'access_log'   => $access_log['items'],
 				'tab'          => $tab,
 				'api_error'    => $api_error,
+				'page_id'      => $page_ids ? (int) $page_ids[0] : 0,
 				'just_created' => ! empty( $_GET['created'] ), // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-				'portal_link'  => self::take_portal_link(),
+				'qurl_link'    => self::take_qurl_link(),
 			)
 		);
 	}
 
 	/**
-	 * Hold a minted portal URL until the next admin screen for this user.
+	 * Hold a new qURL link until the next admin screen for this user.
 	 *
-	 * @param string $link Portal URL.
+	 * LayerV returns `qurl_link` once. It is shown once here and never stored
+	 * with the qURL's record.
+	 *
+	 * @param string $link qURL link.
 	 */
-	public static function stash_portal_link( $link ) {
+	public static function stash_qurl_link( $link ) {
 		$link = esc_url_raw( (string) $link );
 		if ( '' === $link || ! is_user_logged_in() ) {
 			return;
 		}
 
-		set_transient( self::PORTAL_FLASH_PREFIX . get_current_user_id(), $link, 10 * MINUTE_IN_SECONDS );
+		set_transient( self::QURL_LINK_FLASH_PREFIX . get_current_user_id(), Crypto::encrypt( $link ), 5 * MINUTE_IN_SECONDS );
 	}
 
 	/**
-	 * Read and delete the one-time portal URL for this user.
+	 * Read and delete the one-time qURL link for this user.
 	 *
 	 * @return string
 	 */
-	public static function take_portal_link() {
+	public static function take_qurl_link() {
 		if ( ! is_user_logged_in() ) {
 			return '';
 		}
 
-		$key  = self::PORTAL_FLASH_PREFIX . get_current_user_id();
+		$key  = self::QURL_LINK_FLASH_PREFIX . get_current_user_id();
 		$link = get_transient( $key );
 		delete_transient( $key );
 
-		return is_string( $link ) ? $link : '';
+		$link = is_string( $link ) && '' !== $link ? Crypto::decrypt( $link ) : '';
+
+		return 0 === strpos( $link, 'https://' ) ? $link : '';
 	}
 
 	/**
-	 * Render create qURL page.
+	 * Render the Create qURL page.
 	 */
 	public function render_create() {
 		if ( ! Capabilities::current_user_can_create() ) {
@@ -841,10 +994,11 @@ class Admin {
 		$this->render_view(
 			'access-log',
 			array(
-				'log'        => $log,
-				'filter'     => $filter,
-				'page'       => $page,
-				'configured' => Settings::is_configured(),
+				'log'           => $log,
+				'filter'        => $filter,
+				'page'          => $page,
+				'configured'    => Settings::is_configured(),
+				'page_requests' => Capabilities::current_user_can_manage() ? (array) get_option( Protector::LAST_REQUESTS_OPTION, array() ) : array(),
 			)
 		);
 	}
@@ -907,7 +1061,7 @@ class Admin {
 	 * @return string[]
 	 */
 	private function get_dashboard_status_filters() {
-		return array( '', 'active', 'revoked', 'expired' );
+		return array( '', 'active', 'consumed', 'expired', 'revoked' );
 	}
 
 	/**
@@ -916,11 +1070,9 @@ class Admin {
 	 * @return array<string, string>
 	 */
 	private function get_dashboard_status_labels() {
-		return array(
-			''        => __( 'All', 'wp-qurl' ),
-			'active'  => __( 'Active', 'wp-qurl' ),
-			'revoked' => __( 'Revoked', 'wp-qurl' ),
-			'expired' => __( 'Expired', 'wp-qurl' ),
+		return array_merge(
+			array( '' => __( 'All', 'wp-qurl' ) ),
+			Service::qurl_status_labels()
 		);
 	}
 
@@ -945,13 +1097,22 @@ class Admin {
 	}
 
 	/**
-	 * Build dashboard rows from locally stored tokens.
+	 * Build dashboard rows, one per resource, from locally stored qURLs.
 	 *
-	 * @param array $local_groups Local token groups.
+	 * A resource row is "active" while it has at least one active qURL;
+	 * otherwise it takes the status of its qURLs (consumed, expired, revoked).
+	 *
+	 * @param array $local_groups qURLs grouped by resource.
 	 * @return array<int, array<string, mixed>>
 	 */
 	private function build_dashboard_rows( array $local_groups ) {
 		$rows = array();
+		$rank = array(
+			'revoked'  => 0,
+			'expired'  => 1,
+			'consumed' => 2,
+			'active'   => 3,
+		);
 
 		foreach ( $local_groups as $group ) {
 			$path_id = sanitize_text_field( $group['crid'] ? $group['crid'] : ( $group['resource_id'] ?? '' ) );
@@ -962,24 +1123,26 @@ class Admin {
 			$status     = 'revoked';
 			$expires_at = '';
 			$active     = 0;
-			foreach ( $group['tokens'] as $token ) {
-				if ( 'active' === $token->status ) {
-					$status = 'active';
+			foreach ( $group['qurls'] as $qurl ) {
+				$qurl_status = isset( $rank[ $qurl->status ] ) ? $qurl->status : 'revoked';
+				if ( $rank[ $qurl_status ] > $rank[ $status ] ) {
+					$status = $qurl_status;
+				}
+				if ( 'active' === $qurl_status ) {
 					++$active;
-					if ( $token->expires_at && ( ! $expires_at || $token->expires_at < $expires_at ) ) {
-						$expires_at = $token->expires_at;
+					if ( $qurl->expires_at && ( ! $expires_at || $qurl->expires_at < $expires_at ) ) {
+						$expires_at = $qurl->expires_at;
 					}
-				} elseif ( 'expired' === $token->status && 'active' !== $status ) {
-					$status = 'expired';
 				}
 			}
 
 			$rows[] = array(
-				'path_id'     => $path_id,
-				'target_url'  => $group['target_url'],
-				'status'      => $status,
-				'qurl_count'  => $active ? $active : count( $group['tokens'] ),
-				'expires_at'  => $expires_at,
+				'path_id'      => $path_id,
+				'target_url'   => $group['target_url'],
+				'status'       => $status,
+				'active_qurls' => $active,
+				'total_qurls'  => count( $group['qurls'] ),
+				'expires_at'   => $expires_at,
 			);
 		}
 
@@ -997,7 +1160,7 @@ class Admin {
 			'' => count( $rows ),
 		);
 
-		foreach ( array( 'active', 'revoked', 'expired' ) as $status ) {
+		foreach ( array_keys( Service::qurl_status_labels() ) as $status ) {
 			$counts[ $status ] = 0;
 		}
 

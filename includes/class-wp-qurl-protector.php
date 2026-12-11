@@ -10,10 +10,12 @@ namespace WP_QURL;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Blocks the public permalink unless WordPress has a local access grant.
+ * Refuses a protected page unless LayerV forwarded the request.
  *
- * LayerV authenticates the recipient. This host cannot change server
- * firewall rules, so the plugin records that access and unlocks the page.
+ * LayerV authorizes the recipient when they open a qURL, then forwards their
+ * requests to the page (the resource's target URL) with the resource's origin
+ * header. This class serves the page only when that secret header is present,
+ * so the public permalink stays locked for everyone else.
  */
 class Protector {
 
@@ -38,7 +40,7 @@ class Protector {
 	}
 
 	/**
-	 * Deny direct-origin access to a protected page.
+	 * Refuse a protected page to any request that did not come through qURL.
 	 */
 	public function maybe_block_page() {
 		if ( ! is_singular( 'page' ) ) {
@@ -52,12 +54,78 @@ class Protector {
 
 		$this->private_page_headers();
 
-		$allowed = $this->user_can_bypass( $page_id ) || Grant::allows( $page_id );
-		if ( $allowed ) {
+		if ( $this->can_view( $page_id ) ) {
+			if ( Origin::request_is_authorized( $page_id ) ) {
+				// LayerV forwards to the registered target URL exactly as stored. Answer
+				// there: a redirect to the canonical permalink (trailing slash, letter
+				// case) would send the visitor to this site directly, where the page
+				// is locked.
+				remove_action( 'template_redirect', 'redirect_canonical' );
+				add_filter( 'redirect_canonical', '__return_false', 99 );
+
+				$result = $this->log_served( $page_id );
+				self::note_request(
+					'served',
+					array(
+						'page_id' => $page_id,
+						'log'     => $result,
+						'error'   => 'failed' === $result ? Database::$last_log_error : '',
+					)
+				);
+			}
 			return;
 		}
 
+		self::note_request(
+			'blocked',
+			array(
+				'page_id' => $page_id,
+				'reason'  => Origin::request_has_header() ? 'header_mismatch' : 'no_header',
+			)
+		);
+
 		$this->render_blocked( $page_id );
+	}
+
+	/**
+	 * Option holding the last request served through qURL and the last one
+	 * refused, shown on the Access log screen for troubleshooting.
+	 */
+	const LAST_REQUESTS_OPTION = 'wp_qurl_last_page_requests';
+
+	/**
+	 * Remember how the latest protected-page request was handled.
+	 *
+	 * Refusals are written at most once a minute unless the page or reason
+	 * changes, so crawlers hitting a locked page do not write on every request.
+	 *
+	 * @param string $kind 'served' or 'blocked'.
+	 * @param array  $info Details: page_id, and log/error or reason.
+	 */
+	private static function note_request( $kind, array $info ) {
+		$all = get_option( self::LAST_REQUESTS_OPTION, array() );
+		$all = is_array( $all ) ? $all : array();
+
+		$previous = isset( $all[ $kind ] ) && is_array( $all[ $kind ] ) ? $all[ $kind ] : array();
+		if (
+			'blocked' === $kind
+			&& isset( $previous['time'], $previous['page_id'], $previous['reason'] )
+			&& (int) $previous['page_id'] === (int) $info['page_id']
+			&& $previous['reason'] === $info['reason']
+			&& time() - (int) $previous['time'] < MINUTE_IN_SECONDS
+		) {
+			return;
+		}
+
+		$all[ $kind ] = array_merge(
+			array(
+				'time'   => time(),
+				'method' => strtoupper( sanitize_key( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ) ),
+			),
+			$info
+		);
+
+		update_option( self::LAST_REQUESTS_OPTION, $all, false );
 	}
 
 	/**
@@ -154,7 +222,7 @@ class Protector {
 
 		return new \WP_Error(
 			'wp_qurl_protected',
-			__( 'This page is private. Use the qURL you were given to open it.', 'wp-qurl' ),
+			__( 'This page is protected. Open it with the qURL you were given.', 'wp-qurl' ),
 			array( 'status' => 403 )
 		);
 	}
@@ -285,7 +353,29 @@ class Protector {
 	}
 
 	/**
-	 * Permit the logged-in page author, and qURL admins, to preview the origin page.
+	 * Whether this request may see a protected page.
+	 *
+	 * Two cases only: a logged-in user who could edit the page anyway, or a
+	 * request LayerV forwarded for this page's resource after authorizing a
+	 * qURL. Referer, cookies, query strings and IP addresses are never trusted.
+	 *
+	 * @param int $page_id Page ID.
+	 * @return bool
+	 */
+	private function can_view( $page_id ) {
+		$allowed = $this->user_can_bypass( $page_id ) || Origin::request_is_authorized( $page_id );
+
+		/**
+		 * Filter whether the current request may view a protected page.
+		 *
+		 * @param bool $allowed Whether access is granted.
+		 * @param int  $page_id Page ID.
+		 */
+		return (bool) apply_filters( 'wp_qurl_can_view_protected_page', $allowed, $page_id );
+	}
+
+	/**
+	 * Let logged-in users who can edit the page, and qURL managers, preview it.
 	 *
 	 * @param int $page_id Page ID.
 	 * @return bool
@@ -295,18 +385,11 @@ class Protector {
 			return false;
 		}
 
-		if ( Capabilities::current_user_can_manage() ) {
-			return true;
-		}
-
-		return (int) get_post_field( 'post_author', $page_id ) === get_current_user_id();
+		return Capabilities::current_user_can_manage() || current_user_can( 'edit_post', $page_id );
 	}
 
 	/**
-	 * Whether protected body may be shown on this request.
-	 *
-	 * LayerV Referer is not accepted here. That check is only for the
-	 * permalink HTML load in maybe_block_page().
+	 * Whether a protected page's content must be withheld on this request.
 	 *
 	 * @param int $post_id Post ID.
 	 * @return bool
@@ -317,11 +400,7 @@ class Protector {
 			return false;
 		}
 
-		if ( $this->user_can_bypass( $post_id ) || Grant::has_cookie( $post_id ) ) {
-			return false;
-		}
-
-		return true;
+		return ! $this->can_view( $post_id );
 	}
 
 	/**
@@ -371,6 +450,60 @@ class Protector {
 	}
 
 	/**
+	 * Record a protected page served to a request LayerV forwarded.
+	 *
+	 * LayerV does not always send `qurl.accessed` for URL resources, so this
+	 * is the reliable record that someone opened the page through a qURL.
+	 *
+	 * @param int $page_id Page ID.
+	 * @return string 'written', 'throttled', 'failed', 'off' (filtered out) or
+	 *                'skipped' (not a GET or POST).
+	 */
+	private function log_served( $page_id ) {
+		/**
+		 * Filter whether pages served through qURL are written to the access log.
+		 *
+		 * @param bool $enabled Default true.
+		 * @param int  $page_id Page ID.
+		 */
+		if ( ! apply_filters( 'wp_qurl_log_page_served', true, $page_id ) ) {
+			return 'off';
+		}
+
+		$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
+		if ( 'GET' !== $method && 'POST' !== $method ) {
+			return 'skipped';
+		}
+
+		return Database::log_page_served(
+			$page_id,
+			Page_Meta::crid( $page_id ),
+			$this->forwarded_ip(),
+			sanitize_textarea_field( wp_unslash( (string) ( $_SERVER['HTTP_USER_AGENT'] ?? '' ) ) )
+		);
+	}
+
+	/**
+	 * Visitor IP as the forwarding proxy reported it, for the log only.
+	 *
+	 * It is never used to grant access.
+	 *
+	 * @return string
+	 */
+	private function forwarded_ip() {
+		foreach ( array( 'HTTP_X_REAL_IP', 'HTTP_X_FORWARDED_FOR', 'REMOTE_ADDR' ) as $key ) {
+			if ( empty( $_SERVER[ $key ] ) || ! is_string( $_SERVER[ $key ] ) ) {
+				continue;
+			}
+			$candidate = trim( explode( ',', wp_unslash( $_SERVER[ $key ] ) )[0] );
+			if ( filter_var( $candidate, FILTER_VALIDATE_IP ) ) {
+				return $candidate;
+			}
+		}
+		return '';
+	}
+
+	/**
 	 * Disable caching for every protected response.
 	 */
 	private function private_page_headers() {
@@ -387,7 +520,7 @@ class Protector {
 			header( 'Pragma: no-cache', true );
 			header( 'Expires: 0', true );
 			header( 'X-LiteSpeed-Cache-Control: no-cache', true );
-			header( 'Vary: Cookie, Referer', false );
+			header( 'Vary: Cookie, ' . Origin::header_name(), false );
 		}
 
 		do_action( 'litespeed_control_set_nocache', 'wp-qurl-protected' );
@@ -410,8 +543,8 @@ class Protector {
 		}
 
 		wp_die(
-			esc_html__( 'This page is private. Use the qURL you were given to open it.', 'wp-qurl' ),
-			esc_html__( 'Access Denied', 'wp-qurl' ),
+			esc_html__( 'This page is protected. Open it with the qURL you were given.', 'wp-qurl' ),
+			esc_html__( 'Access denied', 'wp-qurl' ),
 			array( 'response' => 403 )
 		);
 	}

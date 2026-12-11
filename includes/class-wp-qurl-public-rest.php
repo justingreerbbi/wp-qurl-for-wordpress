@@ -1,6 +1,6 @@
 <?php
 /**
- * Public REST API for frontend qURL minting.
+ * Public REST API for creating qURLs with the frontend block.
  *
  * @package WP_QURL
  */
@@ -28,49 +28,48 @@ class Public_Rest {
 
 	/**
 	 * Register REST routes.
+	 *
+	 * `/qurls` creates a qURL for the requester; `/qurls/status` reports
+	 * whether they already hold an active one. `/mint` and `/mint/status`
+	 * are the route names used before 1.6.0 and remain as aliases.
 	 */
 	public function register_routes() {
-		register_rest_route(
-			self::REST_NAMESPACE,
-			'/mint',
-			array(
+		foreach ( array( '/qurls', '/mint' ) as $route ) {
+			register_rest_route(
+				self::REST_NAMESPACE,
+				$route,
 				array(
-					'methods'             => \WP_REST_Server::CREATABLE,
-					'callback'            => array( $this, 'mint_qurl' ),
-					'permission_callback' => array( $this, 'can_mint' ),
-					'args'                => $this->mint_args_schema(),
-				),
-			)
-		);
-
-		register_rest_route(
-			self::REST_NAMESPACE,
-			'/mint/status',
-			array(
-				array(
-					'methods'             => \WP_REST_Server::READABLE,
-					'callback'            => array( $this, 'mint_status' ),
-					'permission_callback' => array( $this, 'can_mint' ),
-					'args'                => array(
-						'endpoint' => array(
-							'required'          => true,
-							'type'              => 'string',
-							'sanitize_callback' => 'sanitize_text_field',
-							'validate_callback' => array( $this, 'validate_endpoint' ),
-						),
+					array(
+						'methods'             => \WP_REST_Server::CREATABLE,
+						'callback'            => array( $this, 'create_qurl' ),
+						'permission_callback' => array( $this, 'can_create' ),
+						'args'                => $this->endpoint_args_schema(),
 					),
-				),
-			)
-		);
+				)
+			);
+
+			register_rest_route(
+				self::REST_NAMESPACE,
+				$route . '/status',
+				array(
+					array(
+						'methods'             => \WP_REST_Server::READABLE,
+						'callback'            => array( $this, 'qurl_status' ),
+						'permission_callback' => array( $this, 'can_create' ),
+						'args'                => $this->endpoint_args_schema(),
+					),
+				)
+			);
+		}
 	}
 
 	/**
-	 * Permission check for mint endpoints.
+	 * Permission check for the frontend qURL routes.
 	 *
 	 * @param \WP_REST_Request $request REST request.
 	 * @return true|\WP_Error
 	 */
-	public function can_mint( $request ) {
+	public function can_create( $request ) {
 		if ( ! Settings::is_configured() ) {
 			return new \WP_Error(
 				'wp_qurl_not_configured',
@@ -83,16 +82,16 @@ class Public_Rest {
 		if ( ! is_string( $endpoint ) || '' === trim( $endpoint ) ) {
 			return new \WP_Error(
 				'wp_qurl_invalid_endpoint',
-				__( 'Endpoint is required.', 'wp-qurl' ),
+				__( 'A target page is required.', 'wp-qurl' ),
 				array( 'status' => 400 )
 			);
 		}
 
 		if ( is_user_logged_in() ) {
-			if ( ! Capabilities::current_user_can_mint_self() ) {
+			if ( ! Capabilities::current_user_can_self_serve() ) {
 				return new \WP_Error(
 					'rest_forbidden',
-					__( 'You are not allowed to mint qURLs.', 'wp-qurl' ),
+					__( 'You are not allowed to create a qURL.', 'wp-qurl' ),
 					array( 'status' => 403 )
 				);
 			}
@@ -103,7 +102,7 @@ class Public_Rest {
 		if ( ! Blocks::endpoint_allows_visitors( $endpoint ) ) {
 			return new \WP_Error(
 				'rest_forbidden',
-				__( 'You must be logged in to mint qURLs.', 'wp-qurl' ),
+				__( 'Log in to create a qURL.', 'wp-qurl' ),
 				array( 'status' => 401 )
 			);
 		}
@@ -112,12 +111,15 @@ class Public_Rest {
 	}
 
 	/**
-	 * POST /mint — create a one-time self-service qURL.
+	 * POST /qurls — create a one-time-use qURL for the requester.
+	 *
+	 * The response carries `qurl_link` once. It is not stored and cannot be
+	 * shown again.
 	 *
 	 * @param \WP_REST_Request $request Request.
 	 * @return \WP_REST_Response|\WP_Error
 	 */
-	public function mint_qurl( $request ) {
+	public function create_qurl( $request ) {
 		$endpoint = $request->get_param( 'endpoint' );
 		$target   = Service::resolve_endpoint( $endpoint );
 
@@ -125,61 +127,52 @@ class Public_Rest {
 			return $target;
 		}
 
-		$is_guest  = ! is_user_logged_in();
-		$user_id   = get_current_user_id();
-		$guest_key = '';
-		$meta      = array(
+		$is_visitor = ! is_user_logged_in();
+		$meta       = array(
 			'source'   => 'frontend_block',
 			'endpoint' => $endpoint,
 		);
 
-		if ( $is_guest ) {
-			$guest_key           = Service::ensure_guest_key();
-			$meta['guest_mint']  = true;
-			$meta['guest_key']   = $guest_key;
-			$existing            = Service::get_guest_active_token( $guest_key, $target );
-		} else {
-			$existing = Service::get_user_active_token( $user_id, $target );
+		if ( $is_visitor ) {
+			$meta['visitor']   = true;
+			$meta['guest_key'] = Service::ensure_guest_key();
 		}
 
-		$service = new Service();
-		$args    = array(
-			'target_url' => $target,
-			'created_by' => $is_guest ? 0 : $user_id,
-			'meta'       => $meta,
+		$result = ( new Service() )->create_qurl(
+			array(
+				'target_url' => $target,
+				'created_by' => $is_visitor ? 0 : get_current_user_id(),
+				'meta'       => $meta,
+			),
+			Service::CONTEXT_FRONTEND_BLOCK
 		);
-
-		if ( $existing ) {
-			$path_id = $existing->crid ? $existing->crid : $existing->resource_id;
-			$result  = $path_id
-				? $service->mint_for_resource( $path_id, $args, Service::CONTEXT_FRONTEND_BLOCK )
-				: $service->mint( $args, Service::CONTEXT_FRONTEND_BLOCK );
-		} else {
-			$result = $service->mint( $args, Service::CONTEXT_FRONTEND_BLOCK );
-		}
 
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
 
-		return rest_ensure_response(
+		$response = rest_ensure_response(
 			array(
 				'success'    => true,
-				'existing'   => false,
 				'qurl_link'  => $result['qurl_link'] ?? '',
 				'expires_at' => $result['expires_at'] ?? '',
 				'qurl_id'    => $result['qurl_id'] ?? '',
 			)
 		);
+
+		// The body holds a secret access link.
+		$response->header( 'Cache-Control', 'no-store, private' );
+
+		return $response;
 	}
 
 	/**
-	 * GET /mint/status — check if the requester has an active mint for endpoint.
+	 * GET /qurls/status — whether the requester holds an active qURL for the target.
 	 *
 	 * @param \WP_REST_Request $request Request.
 	 * @return \WP_REST_Response|\WP_Error
 	 */
-	public function mint_status( $request ) {
+	public function qurl_status( $request ) {
 		$endpoint = $request->get_param( 'endpoint' );
 		$target   = Service::resolve_endpoint( $endpoint );
 
@@ -188,10 +181,10 @@ class Public_Rest {
 		}
 
 		if ( is_user_logged_in() ) {
-			$existing = Service::get_user_active_token( get_current_user_id(), $target );
+			$existing = Service::get_user_active_qurl( get_current_user_id(), $target );
 		} else {
 			$guest_key = Service::get_guest_key();
-			$existing  = $guest_key ? Service::get_guest_active_token( $guest_key, $target ) : null;
+			$existing  = $guest_key ? Service::get_guest_active_qurl( $guest_key, $target ) : null;
 		}
 
 		if ( ! $existing ) {
@@ -204,24 +197,24 @@ class Public_Rest {
 
 		return rest_ensure_response(
 			array(
-				'has_active'  => true,
-				'expires_at'  => $existing->expires_at,
-				'qurl_id'     => $existing->qurl_id,
+				'has_active' => true,
+				'expires_at' => $existing->expires_at,
+				'qurl_id'    => $existing->qurl_id,
 			)
 		);
 	}
 
 	/**
-	 * Schema for POST /mint parameters.
+	 * Schema for the `endpoint` parameter.
 	 *
 	 * @return array
 	 */
-	private function mint_args_schema() {
+	private function endpoint_args_schema() {
 		return array(
 			'endpoint' => array(
 				'required'          => true,
 				'type'              => 'string',
-				'description'       => __( 'Relative path or absolute HTTPS URL to protect.', 'wp-qurl' ),
+				'description'       => __( 'Relative path or absolute HTTPS URL of the page the qURL opens.', 'wp-qurl' ),
 				'sanitize_callback' => 'sanitize_text_field',
 				'validate_callback' => array( $this, 'validate_endpoint' ),
 			),

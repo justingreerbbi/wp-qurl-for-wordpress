@@ -12,7 +12,7 @@ defined( 'ABSPATH' ) || exit;
 	<meta charset="<?php bloginfo( 'charset' ); ?>">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<meta name="robots" content="noindex, nofollow">
-	<title><?php esc_html_e( 'Access Denied', 'wp-qurl' ); ?></title>
+	<title><?php esc_html_e( 'Access denied', 'wp-qurl' ); ?></title>
 	<style>
 		* { box-sizing: border-box; }
 		body {
@@ -39,8 +39,8 @@ defined( 'ABSPATH' ) || exit;
 </head>
 <body>
 	<main>
-		<h1><?php esc_html_e( 'Access Denied', 'wp-qurl' ); ?></h1>
-		<p><?php esc_html_e( 'This page is private. Use the qURL you were given to open it.', 'wp-qurl' ); ?></p>
+		<h1><?php esc_html_e( 'Access denied', 'wp-qurl' ); ?></h1>
+		<p><?php esc_html_e( 'This page is protected. Open it with the qURL you were given.', 'wp-qurl' ); ?></p>
 	</main>
 </body>
 </html>

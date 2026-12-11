@@ -1,6 +1,6 @@
 <?php
 /**
- * Gutenberg block registration for self-service qURL minting.
+ * Gutenberg block that lets a visitor create a qURL for themselves.
  *
  * @package WP_QURL
  */
@@ -10,12 +10,12 @@ namespace WP_QURL;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Registers the qURL Mint block.
+ * Registers the "Create qURL" block.
  */
 class Blocks {
 
 	/**
-	 * Block name.
+	 * Block name. Stored in post content, so it keeps its original value.
 	 */
 	const BLOCK_NAME = 'wp-qurl/mint';
 
@@ -50,7 +50,7 @@ class Blocks {
 	}
 
 	/**
-	 * Server-side render for the mint block.
+	 * Server-side render for the block.
 	 *
 	 * @param array     $attributes Block attributes.
 	 * @param string    $content    Inner content (unused).
@@ -60,16 +60,16 @@ class Blocks {
 	public function render_block( $attributes, $content, $block ) {
 		$endpoint        = isset( $attributes['endpoint'] ) ? sanitize_text_field( $attributes['endpoint'] ) : '';
 		$allow_visitors  = ! empty( $attributes['allowVisitors'] );
-		$button_text     = isset( $attributes['buttonText'] ) ? sanitize_text_field( $attributes['buttonText'] ) : __( 'Mint qURL', 'wp-qurl' );
-		$success_text    = isset( $attributes['successMessage'] ) ? sanitize_text_field( $attributes['successMessage'] ) : __( 'Your qURL:', 'wp-qurl' );
-		$login_text      = isset( $attributes['loginMessage'] ) ? sanitize_text_field( $attributes['loginMessage'] ) : __( 'Log in to get your qURL.', 'wp-qurl' );
+		$button_text     = isset( $attributes['buttonText'] ) ? sanitize_text_field( $attributes['buttonText'] ) : __( 'Create qURL', 'wp-qurl' );
+		$success_text    = isset( $attributes['successMessage'] ) ? sanitize_text_field( $attributes['successMessage'] ) : __( 'Your qURL link:', 'wp-qurl' );
+		$login_text      = isset( $attributes['loginMessage'] ) ? sanitize_text_field( $attributes['loginMessage'] ) : __( 'Log in to create your qURL.', 'wp-qurl' );
 
 		if ( '' === $endpoint ) {
-			return '<div class="wp-qurl-mint wp-qurl-mint--misconfigured"><p>' . esc_html__( 'Choose a page in the block settings.', 'wp-qurl' ) . '</p></div>';
+			return '<div class="wp-qurl-mint wp-qurl-mint--misconfigured"><p>' . esc_html__( 'Choose a target page in the block settings.', 'wp-qurl' ) . '</p></div>';
 		}
 
 		if ( ! Settings::is_configured() ) {
-			return '<div class="wp-qurl-mint wp-qurl-mint--misconfigured"><p>' . esc_html__( 'Add an API key in qURLs → Settings first.', 'wp-qurl' ) . '</p></div>';
+			return '<div class="wp-qurl-mint wp-qurl-mint--misconfigured"><p>' . esc_html__( 'Add your API key in qURLs → Settings first.', 'wp-qurl' ) . '</p></div>';
 		}
 
 		if ( ! is_user_logged_in() ) {
@@ -77,22 +77,22 @@ class Blocks {
 				$login_url = wp_login_url( get_permalink() );
 				return '<div class="wp-qurl-mint wp-qurl-mint--logged-out"><p>' . esc_html( $login_text ) . '</p><p><a class="button" href="' . esc_url( $login_url ) . '">' . esc_html__( 'Log in', 'wp-qurl' ) . '</a></p></div>';
 			}
-		} elseif ( ! Capabilities::current_user_can_mint_self() ) {
-			return '<div class="wp-qurl-mint wp-qurl-mint--forbidden"><p>' . esc_html__( 'You cannot make a qURL.', 'wp-qurl' ) . '</p></div>';
+		} elseif ( ! Capabilities::current_user_can_self_serve() ) {
+			return '<div class="wp-qurl-mint wp-qurl-mint--forbidden"><p>' . esc_html__( 'You are not allowed to create a qURL.', 'wp-qurl' ) . '</p></div>';
 		}
 
-		return self::render_mint_markup( $endpoint, $button_text, $success_text );
+		return self::render_block_markup( $endpoint, $button_text, $success_text );
 	}
 
 	/**
-	 * Render the interactive mint block markup.
+	 * Render the interactive block markup.
 	 *
 	 * @param string $endpoint     Block endpoint attribute.
 	 * @param string $button_text  Button label.
 	 * @param string $success_text Success message.
 	 * @return string
 	 */
-	private static function render_mint_markup( $endpoint, $button_text, $success_text ) {
+	private static function render_block_markup( $endpoint, $button_text, $success_text ) {
 		self::localize_view_script();
 
 		$wrapper_attrs = get_block_wrapper_attributes(
@@ -114,7 +114,7 @@ class Blocks {
 			<div class="wp-qurl-mint__result" hidden>
 				<p class="wp-qurl-mint__success-label"><?php echo esc_html( $success_text ); ?></p>
 				<input type="text" class="wp-qurl-mint__link" readonly />
-				<button type="button" class="wp-qurl-mint__copy button button-secondary"><?php esc_html_e( 'Copy qURL', 'wp-qurl' ); ?></button>
+				<button type="button" class="wp-qurl-mint__copy button button-secondary"><?php esc_html_e( 'Copy qURL link', 'wp-qurl' ); ?></button>
 			</div>
 		</div>
 		<?php
@@ -122,7 +122,7 @@ class Blocks {
 	}
 
 	/**
-	 * Whether a published block allows visitor minting for an endpoint.
+	 * Whether a published block lets anonymous visitors create a qURL for an endpoint.
 	 *
 	 * @param string $endpoint Raw endpoint from block attributes or REST request.
 	 * @return bool
@@ -158,7 +158,7 @@ class Blocks {
 	}
 
 	/**
-	 * Build a list of endpoints with visitor minting enabled.
+	 * Build a list of endpoints whose block allows anonymous visitors.
 	 *
 	 * @return string[]
 	 */
@@ -293,12 +293,12 @@ class Blocks {
 				'restUrl' => rest_url( Public_Rest::REST_NAMESPACE ),
 				'nonce'   => wp_create_nonce( 'wp_rest' ),
 				'i18n'    => array(
-					'generating'       => __( 'Minting…', 'wp-qurl' ),
-					'alreadyGenerated' => __( 'You already have a qURL. Make another if you need a new one.', 'wp-qurl' ),
-					'error'            => __( 'Could not make a qURL. Try again.', 'wp-qurl' ),
+					'generating'       => __( 'Creating qURL…', 'wp-qurl' ),
+					'alreadyGenerated' => __( 'You already have an active qURL. Create another if you need a new link.', 'wp-qurl' ),
+					'error'            => __( 'The qURL could not be created. Try again.', 'wp-qurl' ),
 					'copied'     => __( 'Copied!', 'wp-qurl' ),
 					'copyFail'   => __( 'Copy failed.', 'wp-qurl' ),
-					'copyLabel'  => __( 'Copy qURL', 'wp-qurl' ),
+					'copyLabel'  => __( 'Copy qURL link', 'wp-qurl' ),
 				),
 			)
 		);

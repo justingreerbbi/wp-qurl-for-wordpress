@@ -42,6 +42,7 @@ class Plugin {
 		add_action( 'init', array( 'WP_QURL\Database', 'maybe_upgrade' ), 1 );
 		add_action( 'init', array( $this, 'ensure_cleanup_scheduled' ), 2 );
 		add_action( 'wp_qurl_cleanup', array( 'WP_QURL\Database', 'cleanup_expired' ) );
+		add_action( Service::SYNC_HOOK, array( 'WP_QURL\Service', 'run_origin_sync' ) );
 
 		Capabilities::register();
 
@@ -54,7 +55,6 @@ class Plugin {
 		}
 
 		Webhook::instance()->init();
-		add_action( 'template_redirect', array( 'WP_QURL\Grant', 'maybe_handle_admit_path' ), 0 );
 
 		( new Protector() )->init();
 
@@ -80,29 +80,29 @@ class Plugin {
 	}
 
 	/**
-	 * Keep LayerV subscribed to the events the access log needs.
+	 * Keep LayerV subscribed to the events the access log and qURL statuses need.
 	 */
 	public function maybe_sync_webhook_events() {
-		if ( '1.5.19' === get_option( 'wp_qurl_webhook_events_sync', '' ) ) {
+		if ( '1.6.0' === get_option( 'wp_qurl_webhook_events_sync', '' ) ) {
 			return;
 		}
 
 		if ( ! Settings::is_configured() || ! Settings::is_webhook_registered() ) {
-			update_option( 'wp_qurl_webhook_events_sync', '1.5.19' );
+			update_option( 'wp_qurl_webhook_events_sync', '1.6.0' );
 			return;
 		}
 
 		$current = Settings::get_webhook_events();
 		$missing = array_diff( Webhook_Manager::DEFAULT_EVENTS, $current );
 		if ( empty( $missing ) ) {
-			update_option( 'wp_qurl_webhook_events_sync', '1.5.19' );
+			update_option( 'wp_qurl_webhook_events_sync', '1.6.0' );
 			return;
 		}
 
 		$merged = array_values( array_unique( array_merge( $current, Webhook_Manager::DEFAULT_EVENTS ) ) );
 		$result = ( new Webhook_Manager() )->update_events( $merged );
 		if ( ! empty( $result['success'] ) ) {
-			update_option( 'wp_qurl_webhook_events_sync', '1.5.19' );
+			update_option( 'wp_qurl_webhook_events_sync', '1.6.0' );
 		}
 	}
 

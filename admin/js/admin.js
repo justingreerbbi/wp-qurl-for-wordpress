@@ -7,7 +7,7 @@
 	'use strict';
 
 	/**
-	 * Copy text to clipboard and show brief feedback.
+	 * Copy a qURL link to the clipboard and show brief feedback.
 	 *
 	 * @param {string} text Text to copy.
 	 * @param {jQuery} $btn Button element for feedback.

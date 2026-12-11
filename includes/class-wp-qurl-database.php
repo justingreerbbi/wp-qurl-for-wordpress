@@ -1,6 +1,10 @@
 <?php
 /**
- * Local qURL token and webhook event storage.
+ * Local qURL records and webhook event storage.
+ *
+ * Each row of the qURLs table is one qURL (access link) created through this
+ * site, keyed by its LayerV `qurl_id` and its resource's CRID. The access link
+ * itself (`qurl_link`) is a secret that LayerV returns once; it is never stored.
  *
  * @package WP_QURL
  */
@@ -15,21 +19,37 @@ defined( 'ABSPATH' ) || exit;
 class Database {
 
 	/**
+	 * Database error from the last failed log_page_served() call.
+	 *
+	 * @var string
+	 */
+	public static $last_log_error = '';
+
+	/**
 	 * Upgrade the schema when needed.
 	 */
 	public static function maybe_upgrade() {
 		if ( version_compare( get_option( 'wp_qurl_db_version', '0' ), WP_QURL_DB_VERSION, '<' ) ) {
 			self::create_tables();
-			self::forget_stored_portal_secrets();
+			self::forget_stored_qurl_links();
+			self::drop_legacy_grants_table();
+
+			// Existing protected pages need their origin header set on LayerV.
+			if ( ! wp_next_scheduled( 'wp_qurl_sync_origin' ) ) {
+				wp_schedule_single_event( time(), 'wp_qurl_sync_origin' );
+			}
 		}
 	}
 
 	/**
-	 * Tokens table name.
+	 * qURLs table name.
+	 *
+	 * The physical name predates the current terminology and is kept so an
+	 * upgrade never has to move live data.
 	 *
 	 * @return string
 	 */
-	public static function tokens_table() {
+	public static function qurls_table() {
 		global $wpdb;
 		return $wpdb->prefix . 'qurl_tokens';
 	}
@@ -45,15 +65,6 @@ class Database {
 	}
 
 	/**
-	 * Local viewing-grant table name.
-	 *
-	 * @return string
-	 */
-	public static function grants_table() {
-		return Grant::table();
-	}
-
-	/**
 	 * Create or upgrade plugin tables.
 	 */
 	public static function create_tables() {
@@ -62,12 +73,11 @@ class Database {
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
 		$collate = $wpdb->get_charset_collate();
-		$tokens  = self::tokens_table();
+		$qurls   = self::qurls_table();
 		$log     = self::access_log_table();
-		$grants  = self::grants_table();
 
 		dbDelta(
-			"CREATE TABLE {$tokens} (
+			"CREATE TABLE {$qurls} (
 				id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
 				resource_id varchar(255) NOT NULL DEFAULT '',
 				crid varchar(255) NOT NULL DEFAULT '',
@@ -115,39 +125,16 @@ class Database {
 			) {$collate};"
 		);
 
-		dbDelta(
-			"CREATE TABLE {$grants} (
-				id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
-				page_id bigint(20) unsigned NOT NULL DEFAULT 0,
-				target_url text NOT NULL,
-				resource_id varchar(255) NOT NULL DEFAULT '',
-				crid varchar(255) NOT NULL DEFAULT '',
-				qurl_id varchar(32) NOT NULL DEFAULT '',
-				src_ip varchar(45) NOT NULL DEFAULT '',
-				user_agent text NOT NULL,
-				session_id varchar(64) NOT NULL DEFAULT '',
-				expires_at datetime NOT NULL,
-				created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
-				PRIMARY KEY  (id),
-				KEY page_id (page_id),
-				KEY src_ip (src_ip),
-				KEY qurl_id (qurl_id),
-				KEY resource_id (resource_id),
-				KEY crid (crid),
-				KEY expires_at (expires_at)
-			) {$collate};"
-		);
-
 		update_option( 'wp_qurl_db_version', WP_QURL_DB_VERSION );
 	}
 
 	/**
-	 * Insert a locally minted qURL.
+	 * Store a qURL created through this site.
 	 *
-	 * @param array $data Token data.
+	 * @param array $data qURL fields.
 	 * @return int|false
 	 */
-	public static function insert_token( array $data ) {
+	public static function insert_qurl( array $data ) {
 		global $wpdb;
 
 		$row = wp_parse_args(
@@ -172,7 +159,7 @@ class Database {
 		unset( $meta['qurl_site'], $meta['branded_domain'] );
 
 		$inserted = $wpdb->insert(
-			self::tokens_table(),
+			self::qurls_table(),
 			array(
 				'resource_id' => sanitize_text_field( $row['resource_id'] ),
 				'crid'        => sanitize_text_field( $row['crid'] ),
@@ -195,13 +182,13 @@ class Database {
 	}
 
 	/**
-	 * Update allowed token fields.
+	 * Update allowed qURL fields.
 	 *
-	 * @param int   $id   Token row ID.
+	 * @param int   $id   Local row ID.
 	 * @param array $data Fields to update.
 	 * @return bool
 	 */
-	public static function update_token( $id, array $data ) {
+	public static function update_qurl( $id, array $data ) {
 		global $wpdb;
 
 		$allowed = array( 'resource_id', 'crid', 'qurl_id', 'qurl_site', 'label', 'description', 'expires_at', 'status', 'meta' );
@@ -224,7 +211,7 @@ class Database {
 		}
 
 		return false !== $wpdb->update(
-			self::tokens_table(),
+			self::qurls_table(),
 			$update,
 			array( 'id' => absint( $id ) ),
 			$formats,
@@ -233,27 +220,27 @@ class Database {
 	}
 
 	/**
-	 * Get one token row.
+	 * Get one qURL row.
 	 *
 	 * @param int $id Local row ID.
 	 * @return object|null
 	 */
-	public static function get_token( $id ) {
+	public static function get_qurl( $id ) {
 		global $wpdb;
-		return self::hydrate_token(
+		return self::hydrate_qurl(
 			$wpdb->get_row(
-				$wpdb->prepare( 'SELECT * FROM ' . self::tokens_table() . ' WHERE id = %d', absint( $id ) )
+				$wpdb->prepare( 'SELECT * FROM ' . self::qurls_table() . ' WHERE id = %d', absint( $id ) )
 			)
 		);
 	}
 
 	/**
-	 * Find a token by qURL ID.
+	 * Find a qURL by its LayerV qURL ID.
 	 *
 	 * @param string $qurl_id qURL ID.
 	 * @return object|null
 	 */
-	public static function get_token_by_qurl_id( $qurl_id ) {
+	public static function get_qurl_by_qurl_id( $qurl_id ) {
 		global $wpdb;
 
 		$qurl_id = sanitize_text_field( $qurl_id );
@@ -261,10 +248,10 @@ class Database {
 			return null;
 		}
 
-		return self::hydrate_token(
+		return self::hydrate_qurl(
 			$wpdb->get_row(
 				$wpdb->prepare(
-					'SELECT * FROM ' . self::tokens_table() . ' WHERE qurl_id = %s ORDER BY id DESC LIMIT 1',
+					'SELECT * FROM ' . self::qurls_table() . ' WHERE qurl_id = %s ORDER BY id DESC LIMIT 1',
 					$qurl_id
 				)
 			)
@@ -272,12 +259,12 @@ class Database {
 	}
 
 	/**
-	 * Latest active token for a CRID or resource public key.
+	 * Latest active qURL for a CRID or resource public key.
 	 *
 	 * @param string $resource_id CRID or public key.
 	 * @return object|null
 	 */
-	public static function get_latest_active_token_for_resource( $resource_id ) {
+	public static function get_latest_active_qurl_for_resource( $resource_id ) {
 		global $wpdb;
 
 		$resource_id = sanitize_text_field( $resource_id );
@@ -285,10 +272,10 @@ class Database {
 			return null;
 		}
 
-		return self::hydrate_token(
+		return self::hydrate_qurl(
 			$wpdb->get_row(
 				$wpdb->prepare(
-					'SELECT * FROM ' . self::tokens_table() . " WHERE (crid = %s OR resource_id = %s) AND status = 'active' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()) ORDER BY id DESC LIMIT 1",
+					'SELECT * FROM ' . self::qurls_table() . " WHERE (crid = %s OR resource_id = %s) AND status = 'active' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()) ORDER BY id DESC LIMIT 1",
 					$resource_id,
 					$resource_id
 				)
@@ -302,80 +289,48 @@ class Database {
 	 * @param string $id Resource public key or CRID.
 	 * @return string
 	 */
-	public static function resource_id( $id ) {
+	public static function path_id( $id ) {
 		$id = sanitize_text_field( $id );
 		if ( ! $id ) {
 			return '';
 		}
 
 		global $wpdb;
-		$token = self::hydrate_token(
+		$qurl = self::hydrate_qurl(
 			$wpdb->get_row(
 				$wpdb->prepare(
-					'SELECT * FROM ' . self::tokens_table() . ' WHERE crid = %s OR resource_id = %s ORDER BY id DESC LIMIT 1',
+					'SELECT * FROM ' . self::qurls_table() . ' WHERE crid = %s OR resource_id = %s ORDER BY id DESC LIMIT 1',
 					$id,
 					$id
 				)
 			)
 		);
 
-		if ( ! $token ) {
+		if ( ! $qurl ) {
 			return $id;
 		}
 
-		return $token->crid ? $token->crid : $token->resource_id;
+		return $qurl->crid ? $qurl->crid : $qurl->resource_id;
 	}
 
 	/**
-	 * Get active qurl.site hosts for a target URL.
-	 *
-	 * @param string $target_url Target URL.
-	 * @return string[]
-	 */
-	public static function get_qurl_hosts_for_target( $target_url ) {
-		global $wpdb;
-
-		$rows = $wpdb->get_results(
-			$wpdb->prepare(
-				'SELECT qurl_site, meta FROM ' . self::tokens_table() . " WHERE target_url = %s AND status = 'active' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())",
-				esc_url_raw( Service::normalize_target_url( $target_url ) )
-			)
-		);
-
-		$hosts = array();
-		foreach ( (array) $rows as $row ) {
-			$site = $row->qurl_site;
-			if ( ! $site && $row->meta ) {
-				$meta = json_decode( $row->meta, true );
-				$site = is_array( $meta ) ? ( $meta['qurl_site'] ?? '' ) : '';
-			}
-			$host = strtolower( (string) wp_parse_url( $site, PHP_URL_HOST ) );
-			if ( $host ) {
-				$hosts[] = $host;
-			}
-		}
-
-		return array_values( array_unique( $hosts ) );
-	}
-
-	/**
-	 * Active tokens minted for a protected page.
+	 * Active qURLs created for a protected page.
 	 *
 	 * @param int $page_id Page ID.
 	 * @return object[]
 	 */
-	public static function get_active_tokens_for_page( $page_id ) {
-		return self::get_tokens_for_page( $page_id, true );
+	public static function get_active_qurls_for_page( $page_id ) {
+		return self::get_qurls_for_page( $page_id, true );
 	}
 
 	/**
-	 * Tokens minted for a protected page.
+	 * qURLs created for a protected page.
 	 *
 	 * @param int  $page_id     Page ID.
-	 * @param bool $active_only Whether to return only unexpired active tokens.
+	 * @param bool $active_only Whether to return only unexpired active qURLs.
 	 * @return object[]
 	 */
-	public static function get_tokens_for_page( $page_id, $active_only = false ) {
+	public static function get_qurls_for_page( $page_id, $active_only = false ) {
 		global $wpdb;
 
 		$page_id = absint( $page_id );
@@ -419,38 +374,53 @@ class Database {
 			$where[] = $meta_sql;
 		}
 
-		$sql  = 'SELECT * FROM ' . self::tokens_table() . ' WHERE ' . implode( ' AND ', $where ) . ' ORDER BY id DESC LIMIT 50';
+		$sql  = 'SELECT * FROM ' . self::qurls_table() . ' WHERE ' . implode( ' AND ', $where ) . ' ORDER BY id DESC LIMIT 50';
 		$rows = $values
 			? $wpdb->get_results( $wpdb->prepare( $sql, $values ) )
 			: $wpdb->get_results( $sql );
 
-		return array_values( array_filter( array_map( array( __CLASS__, 'hydrate_token' ), (array) $rows ) ) );
+		return array_values( array_filter( array_map( array( __CLASS__, 'hydrate_qurl' ), (array) $rows ) ) );
 	}
 
 	/**
-	 * Drop stored portal URLs and qURL site hosts from local token rows.
+	 * Blank any qURL link or qURL site stored by an earlier version.
 	 *
-	 * Portal links are one-shot secrets and must not be re-displayed.
+	 * A qURL link is a secret that LayerV returns once and must not be kept.
 	 */
-	public static function forget_stored_portal_secrets() {
+	public static function forget_stored_qurl_links() {
 		global $wpdb;
-		$wpdb->query( 'UPDATE ' . self::tokens_table() . " SET qurl_link = '', qurl_site = ''" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query( 'UPDATE ' . self::qurls_table() . " SET qurl_link = '', qurl_site = ''" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 	}
 
 	/**
-	 * Mark local links revoked.
+	 * Remove the viewing-grants table used by versions before 1.6.0.
 	 *
-	 * @param string $resource_id Resource ID or CRID.
+	 * Access is now proven by the origin header on every request, so no
+	 * grant is ever recorded locally.
+	 */
+	public static function drop_legacy_grants_table() {
+		global $wpdb;
+		$wpdb->query( 'DROP TABLE IF EXISTS ' . $wpdb->prefix . 'qurl_grants' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
+	}
+
+	/**
+	 * Set the local status of one qURL, or of every active qURL of a resource.
+	 *
+	 * @param string $resource_id CRID or resource public key. Ignored when a qURL ID is given.
 	 * @param string $qurl_id     Optional qURL ID.
-	 * @return int
+	 * @param string $status      LayerV qURL status: revoked, expired or consumed.
+	 * @return int Rows changed.
 	 */
-	public static function revoke_tokens( $resource_id, $qurl_id = '' ) {
+	public static function mark_qurls( $resource_id, $qurl_id = '', $status = 'revoked' ) {
 		global $wpdb;
+
+		$status = in_array( $status, array( 'revoked', 'expired', 'consumed' ), true ) ? $status : 'revoked';
 
 		if ( $qurl_id ) {
 			return (int) $wpdb->query(
 				$wpdb->prepare(
-					'UPDATE ' . self::tokens_table() . " SET status = 'revoked' WHERE qurl_id = %s AND status = 'active'",
+					'UPDATE ' . self::qurls_table() . " SET status = %s WHERE qurl_id = %s AND status = 'active'",
+					$status,
 					sanitize_text_field( $qurl_id )
 				)
 			);
@@ -463,11 +433,35 @@ class Database {
 
 		return (int) $wpdb->query(
 			$wpdb->prepare(
-				'UPDATE ' . self::tokens_table() . " SET status = 'revoked' WHERE (resource_id = %s OR crid = %s) AND status = 'active'",
+				'UPDATE ' . self::qurls_table() . " SET status = %s WHERE (resource_id = %s OR crid = %s) AND status = 'active'",
+				$status,
 				$resource_id,
 				$resource_id
 			)
 		);
+	}
+
+	/**
+	 * CRID of the resource most recently used for a target URL.
+	 *
+	 * @param string $target_url Target URL.
+	 * @return string CRID (or public key of an older resource), or empty string.
+	 */
+	public static function get_crid_for_target( $target_url ) {
+		global $wpdb;
+
+		$row = $wpdb->get_row(
+			$wpdb->prepare(
+				'SELECT crid, resource_id FROM ' . self::qurls_table() . " WHERE target_url = %s AND status = 'active' ORDER BY id DESC LIMIT 1",
+				esc_url_raw( Service::normalize_target_url( $target_url ) )
+			)
+		);
+
+		if ( ! $row ) {
+			return '';
+		}
+
+		return $row->crid ? $row->crid : $row->resource_id;
 	}
 
 	/**
@@ -483,7 +477,7 @@ class Database {
 
 		return (bool) $wpdb->get_var(
 			$wpdb->prepare(
-				'SELECT id FROM ' . self::tokens_table() . ' WHERE created_by = %d AND (resource_id = %s OR crid = %s) LIMIT 1',
+				'SELECT id FROM ' . self::qurls_table() . ' WHERE created_by = %d AND (resource_id = %s OR crid = %s) LIMIT 1',
 				absint( $user_id ),
 				$id,
 				$id
@@ -501,31 +495,147 @@ class Database {
 		global $wpdb;
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				'SELECT DISTINCT resource_id, crid FROM ' . self::tokens_table() . ' WHERE created_by = %d',
+				'SELECT DISTINCT resource_id, crid FROM ' . self::qurls_table() . ' WHERE created_by = %d',
 				absint( $user_id )
 			)
 		);
 
 		$ids = array();
 		foreach ( (array) $rows as $row ) {
-			$ids[] = $row->crid ? $row->crid : $row->resource_id;
+			$ids[] = $row->crid;
+			$ids[] = $row->resource_id;
 		}
 		return array_values( array_unique( array_filter( $ids ) ) );
 	}
 
 	/**
-	 * Get the newest active token for a user and target.
+	 * Every identifier this site knows for a resource: the CRID and the
+	 * public key(s) recorded with its qURLs.
+	 *
+	 * LayerV events identify a resource by `crid` when available and always
+	 * by `resource_id` (the public key), so the access log matches both.
+	 *
+	 * @param string $id CRID or public key.
+	 * @return string[]
+	 */
+	public static function resource_aliases( $id ) {
+		global $wpdb;
+
+		$id = sanitize_text_field( (string) $id );
+		if ( '' === $id ) {
+			return array();
+		}
+
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				'SELECT DISTINCT resource_id, crid FROM ' . self::qurls_table() . ' WHERE crid = %s OR resource_id = %s',
+				$id,
+				$id
+			)
+		);
+
+		$ids = array( $id );
+		foreach ( (array) $rows as $row ) {
+			$ids[] = (string) $row->crid;
+			$ids[] = (string) $row->resource_id;
+		}
+
+		return array_values( array_unique( array_filter( $ids ) ) );
+	}
+
+	/**
+	 * CRID for a webhook event that did not carry one.
+	 *
+	 * @param string $resource_id Public key from the event.
+	 * @param string $qurl_id     qURL ID from the event.
+	 * @return string CRID, or empty string when unknown.
+	 */
+	public static function crid_for_event( $resource_id, $qurl_id ) {
+		if ( $qurl_id ) {
+			$qurl = self::get_qurl_by_qurl_id( $qurl_id );
+			if ( $qurl && $qurl->crid ) {
+				return (string) $qurl->crid;
+			}
+		}
+
+		if ( $resource_id ) {
+			$crid = self::path_id( $resource_id );
+			if ( $crid && $crid !== $resource_id ) {
+				return $crid;
+			}
+		}
+
+		return '';
+	}
+
+	/**
+	 * Log that a protected page was served to a request LayerV forwarded.
+	 *
+	 * The origin header proves LayerV authorized a qURL for the resource, but
+	 * not which qURL, so no qURL ID is recorded. Repeat loads by the same
+	 * visitor are logged once per window.
+	 *
+	 * @param int    $page_id    Page ID.
+	 * @param string $crid       Resource CRID.
+	 * @param string $src_ip     Visitor IP as forwarded, if any.
+	 * @param string $user_agent Visitor user agent.
+	 * @param int    $window     Seconds between entries for the same visitor.
+	 * @return string 'written', 'throttled' (logged recently), or 'failed'.
+	 *                On failure, self::$last_log_error holds the database error.
+	 */
+	public static function log_page_served( $page_id, $crid, $src_ip, $user_agent, $window = 600 ) {
+		global $wpdb;
+
+		self::$last_log_error = '';
+
+		$page_id = absint( $page_id );
+		if ( ! $page_id ) {
+			self::$last_log_error = 'no page';
+			return 'failed';
+		}
+
+		$key = 'wp_qurl_served_' . md5( $page_id . '|' . $src_ip . '|' . $user_agent );
+		if ( get_transient( $key ) ) {
+			return 'throttled';
+		}
+
+		$inserted = self::insert_access_log(
+			array(
+				'event_id'    => 'ps_' . bin2hex( random_bytes( 12 ) ),
+				'crid'        => $crid,
+				'event_type'  => 'page.served',
+				'src_ip'      => substr( (string) $src_ip, 0, 45 ),
+				'user_agent'  => $user_agent,
+				'payload'     => array(
+					'source'  => 'origin',
+					'page_id' => $page_id,
+				),
+			)
+		);
+
+		if ( ! $inserted ) {
+			// Leave the window open so the next load tries again.
+			self::$last_log_error = ( isset( $wpdb->last_error ) && '' !== (string) $wpdb->last_error ) ? (string) $wpdb->last_error : 'insert failed';
+			return 'failed';
+		}
+
+		set_transient( $key, 1, max( 60, absint( $window ) ) );
+		return 'written';
+	}
+
+	/**
+	 * Get the newest active qURL for a user and target.
 	 *
 	 * @param int    $user_id    User ID.
 	 * @param string $target_url Target URL.
 	 * @return object|null
 	 */
-	public static function get_user_active_token_for_target( $user_id, $target_url ) {
+	public static function get_user_active_qurl_for_target( $user_id, $target_url ) {
 		global $wpdb;
-		return self::hydrate_token(
+		return self::hydrate_qurl(
 			$wpdb->get_row(
 				$wpdb->prepare(
-					'SELECT * FROM ' . self::tokens_table() . " WHERE created_by = %d AND target_url = %s AND status = 'active' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()) ORDER BY id DESC LIMIT 1",
+					'SELECT * FROM ' . self::qurls_table() . " WHERE created_by = %d AND target_url = %s AND status = 'active' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()) ORDER BY id DESC LIMIT 1",
 					absint( $user_id ),
 					esc_url_raw( $target_url )
 				)
@@ -534,22 +644,22 @@ class Database {
 	}
 
 	/**
-	 * Get the newest active guest token.
+	 * Get the newest active qURL created by a visitor.
 	 *
 	 * @param string $guest_key  Guest key.
 	 * @param string $target_url Target URL.
 	 * @return object|null
 	 */
-	public static function get_guest_active_token_for_target( $guest_key, $target_url ) {
+	public static function get_guest_active_qurl_for_target( $guest_key, $target_url ) {
 		global $wpdb;
 		if ( ! $guest_key ) {
 			return null;
 		}
 
-		return self::hydrate_token(
+		return self::hydrate_qurl(
 			$wpdb->get_row(
 				$wpdb->prepare(
-					'SELECT * FROM ' . self::tokens_table() . " WHERE created_by = 0 AND target_url = %s AND status = 'active' AND meta LIKE %s AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()) ORDER BY id DESC LIMIT 1",
+					'SELECT * FROM ' . self::qurls_table() . " WHERE created_by = 0 AND target_url = %s AND status = 'active' AND meta LIKE %s AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()) ORDER BY id DESC LIMIT 1",
 					esc_url_raw( $target_url ),
 					'%' . $wpdb->esc_like( '"guest_key":"' . $guest_key . '"' ) . '%'
 				)
@@ -558,12 +668,12 @@ class Database {
 	}
 
 	/**
-	 * Query local tokens.
+	 * Query local qURLs.
 	 *
 	 * @param array $args Query arguments.
 	 * @return array{items: array, total: int}
 	 */
-	public static function get_tokens( array $args = array() ) {
+	public static function get_qurls( array $args = array() ) {
 		global $wpdb;
 
 		$args = wp_parse_args(
@@ -607,7 +717,7 @@ class Database {
 		}
 
 		$where_sql = implode( ' AND ', $where );
-		$count_sql = 'SELECT COUNT(*) FROM ' . self::tokens_table() . " WHERE {$where_sql}";
+		$count_sql = 'SELECT COUNT(*) FROM ' . self::qurls_table() . " WHERE {$where_sql}";
 		$total     = $values ? (int) $wpdb->get_var( $wpdb->prepare( $count_sql, $values ) ) : (int) $wpdb->get_var( $count_sql );
 
 		$allowed_orderby = array( 'created_at', 'expires_at', 'target_url', 'status' );
@@ -615,36 +725,36 @@ class Database {
 		$order           = 'ASC' === strtoupper( $args['order'] ) ? 'ASC' : 'DESC';
 		$per_page        = max( 1, min( 1000, absint( $args['per_page'] ) ) );
 		$offset          = ( max( 1, absint( $args['page'] ) ) - 1 ) * $per_page;
-		$query           = 'SELECT * FROM ' . self::tokens_table() . " WHERE {$where_sql} ORDER BY {$orderby} {$order} LIMIT %d OFFSET %d";
+		$query           = 'SELECT * FROM ' . self::qurls_table() . " WHERE {$where_sql} ORDER BY {$orderby} {$order} LIMIT %d OFFSET %d";
 		$rows            = $wpdb->get_results( $wpdb->prepare( $query, array_merge( $values, array( $per_page, $offset ) ) ) );
 
 		return array(
-			'items' => array_map( array( __CLASS__, 'hydrate_token' ), (array) $rows ),
+			'items' => array_map( array( __CLASS__, 'hydrate_qurl' ), (array) $rows ),
 			'total' => $total,
 		);
 	}
 
 	/**
-	 * Group tokens by resource, not merely target URL.
+	 * Group qURLs by resource (CRID), not merely target URL.
 	 *
 	 * @param array $args Query arguments.
 	 * @return array
 	 */
-	public static function get_grouped_by_target( array $args = array() ) {
-		$result = self::get_tokens( $args );
+	public static function get_grouped_by_resource( array $args = array() ) {
+		$result = self::get_qurls( $args );
 		$groups = array();
 
-		foreach ( $result['items'] as $token ) {
-			$key = $token->crid ? $token->crid : $token->resource_id;
+		foreach ( $result['items'] as $qurl ) {
+			$key = $qurl->crid ? $qurl->crid : $qurl->resource_id;
 			if ( ! isset( $groups[ $key ] ) ) {
 				$groups[ $key ] = array(
-					'target_url'  => $token->target_url,
-					'resource_id' => $token->resource_id,
-					'crid'        => $token->crid,
-					'tokens'      => array(),
+					'target_url'  => $qurl->target_url,
+					'resource_id' => $qurl->resource_id,
+					'crid'        => $qurl->crid,
+					'qurls'       => array(),
 				);
 			}
-			$groups[ $key ]['tokens'][] = $token;
+			$groups[ $key ]['qurls'][] = $qurl;
 		}
 
 		return array_values( $groups );
@@ -675,6 +785,14 @@ class Database {
 			)
 		);
 
+		// Sites upgraded from early versions can have a UNIQUE index on
+		// delivery_id, so an empty value collides with any earlier row that has
+		// none. Rows without a LayerV delivery ID (page-served entries, events
+		// sent without QURL-Delivery) take their own unique event ID instead.
+		if ( '' === trim( (string) $row['delivery_id'] ) ) {
+			$row['delivery_id'] = $row['event_id'];
+		}
+
 		$payload = is_array( $row['payload'] ) ? wp_json_encode( $row['payload'] ) : $row['payload'];
 		$ok      = $wpdb->insert(
 			self::access_log_table(),
@@ -698,73 +816,12 @@ class Database {
 	}
 
 	/**
-	 * Record that a protected page was unlocked after a LayerV arrival.
-	 *
-	 * URL-type LayerV resources often never emit qurl.accessed. WordPress
-	 * logs the origin unlock so the access log matches real visits.
-	 *
-	 * @param array $data Resource identifiers and request metadata.
-	 * @return int|true|false Insert ID, true when a recent duplicate was skipped, or false on failure.
-	 */
-	public static function log_page_access( array $data ) {
-		$qurl_id = sanitize_text_field( $data['qurl_id'] ?? '' );
-		if ( $qurl_id && self::recent_event( $qurl_id, 'qurl.accessed', 180 ) ) {
-			return true;
-		}
-
-		return self::insert_access_log(
-			array(
-				'event_id'    => 'og_' . bin2hex( random_bytes( 12 ) ),
-				'resource_id' => $data['resource_id'] ?? '',
-				'crid'        => $data['crid'] ?? '',
-				'qurl_id'     => $qurl_id,
-				'event_type'  => 'qurl.accessed',
-				'src_ip'      => $data['src_ip'] ?? '',
-				'user_agent'  => $data['user_agent'] ?? '',
-				'session_id'  => $data['session_id'] ?? '',
-				'delivery_id' => '',
-				'payload'     => array(
-					'source' => 'origin_unlock',
-				),
-			)
-		);
-	}
-
-	/**
-	 * Whether an event of this type was stored for a qURL recently.
-	 *
-	 * @param string $qurl_id qURL ID.
-	 * @param string $type    Event type.
-	 * @param int    $window  Seconds.
-	 * @return bool
-	 */
-	public static function recent_event( $qurl_id, $type, $window = 180 ) {
-		global $wpdb;
-
-		$qurl_id = sanitize_text_field( $qurl_id );
-		$type    = sanitize_text_field( $type );
-		$window  = max( 1, absint( $window ) );
-		if ( ! $qurl_id || ! $type ) {
-			return false;
-		}
-
-		return (bool) $wpdb->get_var(
-			$wpdb->prepare(
-				'SELECT id FROM ' . self::access_log_table() . ' WHERE qurl_id = %s AND event_type = %s AND created_at >= %s LIMIT 1',
-				$qurl_id,
-				$type,
-				gmdate( 'Y-m-d H:i:s', time() - $window )
-			)
-		);
-	}
-
-	/**
 	 * Check whether an event was already processed.
 	 *
 	 * @param string $event_id Event ID.
 	 * @return bool
 	 */
-	public static function delivery_exists( $event_id ) {
+	public static function event_exists( $event_id ) {
 		global $wpdb;
 		return (bool) $wpdb->get_var(
 			$wpdb->prepare(
@@ -798,10 +855,9 @@ class Database {
 		$where  = array( '1=1' );
 		$values = array();
 		if ( $args['resource_id'] ) {
-			$where[]  = '(resource_id = %s OR crid = %s)';
-			$values[] = $args['resource_id'];
-			$values[] = $args['resource_id'];
-		} elseif ( is_array( $args['resource_ids'] ) ) {
+			$args['resource_ids'] = self::resource_aliases( $args['resource_id'] );
+		}
+		if ( is_array( $args['resource_ids'] ) ) {
 			$ids = array_values( array_filter( array_map( 'sanitize_text_field', $args['resource_ids'] ) ) );
 			if ( ! $ids ) {
 				$where[] = '0=1';
@@ -825,7 +881,7 @@ class Database {
 		$total     = $values ? (int) $wpdb->get_var( $wpdb->prepare( $count_sql, $values ) ) : (int) $wpdb->get_var( $count_sql );
 		$per_page  = max( 1, min( 100, absint( $args['per_page'] ) ) );
 		$offset    = ( max( 1, absint( $args['page'] ) ) - 1 ) * $per_page;
-		$query     = 'SELECT * FROM ' . self::access_log_table() . " WHERE {$where_sql} ORDER BY created_at DESC LIMIT %d OFFSET %d";
+		$query     = 'SELECT * FROM ' . self::access_log_table() . " WHERE {$where_sql} ORDER BY created_at DESC, id DESC LIMIT %d OFFSET %d";
 		$items     = $wpdb->get_results( $wpdb->prepare( $query, array_merge( $values, array( $per_page, $offset ) ) ) );
 
 		return array(
@@ -835,24 +891,23 @@ class Database {
 	}
 
 	/**
-	 * Expire local tokens and trim old records.
+	 * Expire local qURLs and trim old records.
 	 */
 	public static function cleanup_expired() {
 		global $wpdb;
-		$wpdb->query( 'UPDATE ' . self::tokens_table() . " SET status = 'expired' WHERE status = 'active' AND expires_at <= UTC_TIMESTAMP()" );
+		$wpdb->query( 'UPDATE ' . self::qurls_table() . " SET status = 'expired' WHERE status = 'active' AND expires_at <= UTC_TIMESTAMP()" );
 		$cutoff = gmdate( 'Y-m-d H:i:s', time() - ( 90 * DAY_IN_SECONDS ) );
-		$wpdb->query( $wpdb->prepare( 'DELETE FROM ' . self::tokens_table() . " WHERE status <> 'active' AND created_at < %s", $cutoff ) );
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM ' . self::qurls_table() . " WHERE status <> 'active' AND created_at < %s", $cutoff ) );
 		$wpdb->query( $wpdb->prepare( 'DELETE FROM ' . self::access_log_table() . ' WHERE created_at < %s', $cutoff ) );
-		Grant::cleanup();
 	}
 
 	/**
-	 * Decode stored token values.
+	 * Decode stored qURL values.
 	 *
 	 * @param object|null $row Row.
 	 * @return object|null
 	 */
-	public static function hydrate_token( $row ) {
+	public static function hydrate_qurl( $row ) {
 		if ( ! $row ) {
 			return null;
 		}

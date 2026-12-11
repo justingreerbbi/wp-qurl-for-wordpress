@@ -10,7 +10,11 @@ namespace WP_QURL;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Verifies, logs, and applies LayerV lifecycle events.
+ * Verifies, logs, and applies LayerV webhook events.
+ *
+ * Webhooks keep the local qURL records and the access log current. They do
+ * not grant access: a protected page opens only for requests LayerV forwards
+ * with the resource's origin header (see Origin).
  *
  * The primary receiver is a front-end query URL so "Disable REST API"
  * and similar plugins cannot block LayerV deliveries.
@@ -21,6 +25,21 @@ class Webhook {
 	 * Query argument on the public webhook URL.
 	 */
 	const QUERY_ARG = 'wp_qurl_hook';
+
+	/**
+	 * Seconds a delivery's QURL-Timestamp may differ from this server's clock.
+	 */
+	const TIMESTAMP_TOLERANCE = 300;
+
+	/**
+	 * Option holding the last accepted delivery.
+	 */
+	const LAST_RECEIVED_OPTION = 'wp_qurl_webhook_last_received';
+
+	/**
+	 * Option holding the last rejected delivery.
+	 */
+	const LAST_REJECTED_OPTION = 'wp_qurl_webhook_last_rejected';
 
 	/**
 	 * Singleton.
@@ -89,9 +108,13 @@ class Webhook {
 		$this->respond_from_result(
 			$this->process_body(
 				(string) file_get_contents( 'php://input' ),
-				$this->request_header( 'QURL-Signature' ),
-				$this->request_header( 'QURL-Event' ),
-				$this->request_header( 'QURL-Delivery' )
+				array(
+					'signature'    => $this->request_header( 'QURL-Signature' ),
+					'signature_v2' => $this->request_header( 'QURL-Signature-V2' ),
+					'timestamp'    => $this->request_header( 'QURL-Timestamp' ),
+					'event'        => $this->request_header( 'QURL-Event' ),
+					'delivery'     => $this->request_header( 'QURL-Delivery' ),
+				)
 			)
 		);
 	}
@@ -111,9 +134,13 @@ class Webhook {
 		$this->respond_from_result(
 			$this->process_body(
 				(string) file_get_contents( 'php://input' ),
-				$this->request_header( 'QURL-Signature' ),
-				$this->request_header( 'QURL-Event' ),
-				$this->request_header( 'QURL-Delivery' )
+				array(
+					'signature'    => $this->request_header( 'QURL-Signature' ),
+					'signature_v2' => $this->request_header( 'QURL-Signature-V2' ),
+					'timestamp'    => $this->request_header( 'QURL-Timestamp' ),
+					'event'        => $this->request_header( 'QURL-Event' ),
+					'delivery'     => $this->request_header( 'QURL-Delivery' ),
+				)
 			)
 		);
 	}
@@ -161,9 +188,13 @@ class Webhook {
 	public function handle_webhook( $request ) {
 		$result = $this->process_body(
 			$request->get_body(),
-			(string) $request->get_header( 'QURL-Signature' ),
-			(string) $request->get_header( 'QURL-Event' ),
-			(string) $request->get_header( 'QURL-Delivery' )
+			array(
+				'signature'    => (string) $request->get_header( 'QURL-Signature' ),
+				'signature_v2' => (string) $request->get_header( 'QURL-Signature-V2' ),
+				'timestamp'    => (string) $request->get_header( 'QURL-Timestamp' ),
+				'event'        => (string) $request->get_header( 'QURL-Event' ),
+				'delivery'     => (string) $request->get_header( 'QURL-Delivery' ),
+			)
 		);
 
 		if ( ! empty( $result['error'] ) ) {
@@ -176,17 +207,17 @@ class Webhook {
 	/**
 	 * Process a raw signed webhook body.
 	 *
-	 * @param string $body      Raw JSON body.
-	 * @param string $signature QURL-Signature header.
-	 * @param string $header    QURL-Event header.
-	 * @param string $delivery  QURL-Delivery header.
+	 * @param string $body    Raw JSON body.
+	 * @param array  $headers Delivery headers: signature, signature_v2, timestamp, event, delivery.
 	 * @return array{status:int,body?:array,error?:string,message?:string}
 	 */
-	private function process_body( $body, $signature, $header, $delivery ) {
+	private function process_body( $body, array $headers ) {
 		$secret = Settings::get_webhook_secret();
 		$body   = (string) $body;
 
-		if ( ! $secret || ! $this->verify_signature( $body, $signature, $secret ) ) {
+		$rejection = $secret ? $this->verify_signature( $body, $headers, $secret ) : 'no_secret';
+		if ( '' !== $rejection ) {
+			self::record_delivery( 'rejected', $rejection, $headers );
 			return array(
 				'status'  => 401,
 				'error'   => 'invalid_signature',
@@ -205,8 +236,8 @@ class Webhook {
 
 		$event_id   = sanitize_text_field( $payload['id'] );
 		$event_type = sanitize_text_field( $payload['type'] );
-		$header     = sanitize_text_field( $header );
-		$delivery   = sanitize_text_field( $delivery );
+		$header     = sanitize_text_field( $headers['event'] ?? '' );
+		$delivery   = sanitize_text_field( $headers['delivery'] ?? '' );
 
 		if ( ! $header ) {
 			$header = $event_type;
@@ -223,15 +254,8 @@ class Webhook {
 			);
 		}
 
-		$data        = isset( $payload['data'] ) && is_array( $payload['data'] ) ? $payload['data'] : array();
-		$resource_id = sanitize_text_field( $data['resource_id'] ?? '' );
-		$crid        = sanitize_text_field( $data['crid'] ?? '' );
-		$qurl_id     = sanitize_text_field( $data['qurl_id'] ?? ( $data['qurl_display_id'] ?? '' ) );
-
-		if ( Database::delivery_exists( $event_id ) ) {
-			if ( 'qurl.accessed' === $event_type ) {
-				Grant::from_access_event( $data );
-			}
+		// Delivery is at least once: an event already stored is acknowledged and skipped.
+		if ( Database::event_exists( $event_id ) ) {
 			return array(
 				'status' => 200,
 				'body'   => array(
@@ -241,29 +265,19 @@ class Webhook {
 			);
 		}
 
-		$revoke_id = $crid ? $crid : $resource_id;
-		if ( 'qurl.accessed' === $event_type ) {
-			Grant::from_access_event( $data );
-			if ( $qurl_id && Database::recent_event( $qurl_id, 'qurl.accessed', 180 ) ) {
-				return array(
-					'status' => 200,
-					'body'   => array(
-						'received'  => true,
-						'duplicate' => true,
-					),
-				);
-			}
-		} elseif ( 'resource.closed' === $event_type ) {
-			Database::revoke_tokens( $revoke_id );
-			Grant::forget_resource( $revoke_id );
-		} elseif ( in_array( $event_type, array( 'qurl.revoked', 'qurl.expired', 'qurl.token_exhausted', 'token.expired' ), true ) ) {
-			Database::revoke_tokens( $revoke_id, $qurl_id );
-			if ( $qurl_id ) {
-				Grant::forget_qurl( $qurl_id );
-			} else {
-				Grant::forget_resource( $revoke_id );
-			}
+		$data        = isset( $payload['data'] ) && is_array( $payload['data'] ) ? $payload['data'] : array();
+		$resource_id = sanitize_text_field( $data['resource_id'] ?? '' );
+		$crid        = sanitize_text_field( $data['crid'] ?? '' );
+		// qurl.updated and individual revokes name the link in `qurl_display_id`.
+		$qurl_id = sanitize_text_field( $data['qurl_id'] ?? ( $data['qurl_display_id'] ?? '' ) );
+
+		// Some events carry only the public key. Store the CRID too when this
+		// site knows it, so the event shows on the resource's access log.
+		if ( '' === $crid ) {
+			$crid = Database::crid_for_event( $resource_id, $qurl_id );
 		}
+
+		$this->apply_event( $event_type, $crid ? $crid : $resource_id, $qurl_id, $data );
 
 		$logged = Database::insert_access_log(
 			array(
@@ -288,6 +302,8 @@ class Webhook {
 			);
 		}
 
+		self::record_delivery( 'received', $event_type, $headers );
+
 		do_action( 'wp_qurl_webhook_received', $event_type, $payload );
 
 		return array(
@@ -297,6 +313,69 @@ class Webhook {
 				'duplicate' => false,
 			),
 		);
+	}
+
+	/**
+	 * Bring local qURL records in step with a LayerV event.
+	 *
+	 * @param string $event_type  Event type.
+	 * @param string $resource_id CRID, or the resource public key when no CRID was sent.
+	 * @param string $qurl_id     qURL ID, when the event is about one qURL.
+	 * @param array  $data        Event data.
+	 */
+	private function apply_event( $event_type, $resource_id, $qurl_id, array $data ) {
+		switch ( $event_type ) {
+			case 'qurl.accessed':
+				// `consumed` reports that this access used up a one-time qURL.
+				if ( $qurl_id && ! empty( $data['consumed'] ) ) {
+					Database::mark_qurls( '', $qurl_id, 'consumed' );
+				}
+				break;
+
+			case 'qurl.token_exhausted':
+				if ( $qurl_id ) {
+					Database::mark_qurls( '', $qurl_id, 'consumed' );
+				}
+				break;
+
+			case 'qurl.expired':
+				if ( $qurl_id ) {
+					Database::mark_qurls( '', $qurl_id, 'expired' );
+				}
+				break;
+
+			case 'qurl.revoked':
+				// With a qURL ID one link was revoked; without, the whole resource.
+				if ( $qurl_id ) {
+					Database::mark_qurls( '', $qurl_id, 'revoked' );
+				} elseif ( $resource_id ) {
+					$this->forget_revoked_resource( $resource_id );
+				}
+				break;
+
+			case 'resource.closed':
+				if ( $resource_id ) {
+					$this->forget_revoked_resource( $resource_id );
+				}
+				break;
+		}
+	}
+
+	/**
+	 * Mark a resource's qURLs revoked and detach pages registered as it.
+	 *
+	 * @param string $resource_id CRID or resource public key.
+	 */
+	private function forget_revoked_resource( $resource_id ) {
+		Database::mark_qurls( $resource_id, '', 'revoked' );
+
+		$crid = Database::path_id( $resource_id );
+		foreach ( array_unique( array( $resource_id, $crid ) ) as $id ) {
+			foreach ( Page_Meta::page_ids_for_crid( $id ) as $page_id ) {
+				Page_Meta::forget_resource( $page_id );
+				Origin::clear( $page_id );
+			}
+		}
 	}
 
 	/**
@@ -378,19 +457,101 @@ class Webhook {
 	}
 
 	/**
-	 * Verify the raw request HMAC.
+	 * Remember the last accepted and the last rejected delivery, so the
+	 * Webhooks screen can show whether events are getting through.
 	 *
-	 * @param string $body      Raw body.
-	 * @param string $signature Signature header.
-	 * @param string $secret    Signing secret.
-	 * @return bool
+	 * @param string $outcome received|rejected.
+	 * @param string $detail  Event type, or the rejection reason.
+	 * @param array  $headers Delivery headers.
 	 */
-	private function verify_signature( $body, $signature, $secret ) {
-		$signature = (string) $signature;
+	private static function record_delivery( $outcome, $detail, array $headers ) {
+		$timestamp = trim( (string) ( $headers['timestamp'] ?? '' ) );
+
+		update_option(
+			'received' === $outcome ? self::LAST_RECEIVED_OPTION : self::LAST_REJECTED_OPTION,
+			array(
+				'time'        => time(),
+				'detail'      => sanitize_text_field( (string) $detail ),
+				'event'       => sanitize_text_field( (string) ( $headers['event'] ?? '' ) ),
+				'clock_skew'  => preg_match( '/^[1-9][0-9]{0,15}$/', $timestamp ) ? time() - (int) $timestamp : null,
+				'has_v2'      => '' !== trim( (string) ( $headers['signature_v2'] ?? '' ) ),
+				'has_v1'      => '' !== trim( (string) ( $headers['signature'] ?? '' ) ),
+			),
+			false
+		);
+	}
+
+	/**
+	 * Human explanation of a rejection reason.
+	 *
+	 * @param string $reason Reason code from verify_signature().
+	 * @return string
+	 */
+	public static function rejection_message( $reason ) {
+		$messages = array(
+			'no_secret'          => __( 'No signing secret is saved on this site. Regenerate the signing secret.', 'wp-qurl' ),
+			'missing_v2'         => __( 'The delivery had no QURL-Signature-V2 or QURL-Timestamp header. A proxy or the web server may be removing QURL-* headers.', 'wp-qurl' ),
+			'malformed_v2'       => __( 'The QURL-Signature-V2 or QURL-Timestamp header was not in the documented format.', 'wp-qurl' ),
+			'signature_mismatch' => __( 'The signature did not match. The signing secret on this site differs from LayerV’s: regenerate the signing secret.', 'wp-qurl' ),
+			'stale_timestamp'    => __( 'The delivery timestamp was more than 5 minutes from this server’s clock. Check the server time.', 'wp-qurl' ),
+		);
+
+		return $messages[ $reason ] ?? $reason;
+	}
+
+	/**
+	 * Verify a delivery's signature.
+	 *
+	 * LayerV sends two signatures on every delivery:
+	 * - `QURL-Signature-V2`: lowercase hex HMAC-SHA256 of `v2.` + the
+	 *   `QURL-Timestamp` header + `.` + the raw body. The timestamp must be
+	 *   within 300 seconds of this server's clock, which stops replays.
+	 * - `QURL-Signature`: hex HMAC-SHA256 of the raw body alone.
+	 *
+	 * V2 is required. A delivery that carries V2 headers is never accepted on
+	 * the body-only signature after its V2 check fails.
+	 *
+	 * @param string $body    Raw body.
+	 * @param array  $headers Delivery headers.
+	 * @param string $secret  Webhook signing secret.
+	 * @return string Empty string when valid, otherwise the rejection reason.
+	 */
+	private function verify_signature( $body, array $headers, $secret ) {
+		$signature_v2 = strtolower( trim( (string) ( $headers['signature_v2'] ?? '' ) ) );
+		$timestamp    = trim( (string) ( $headers['timestamp'] ?? '' ) );
+
+		if ( '' !== $signature_v2 || '' !== $timestamp ) {
+			if ( ! preg_match( '/^[0-9a-f]{64}$/', $signature_v2 ) || ! preg_match( '/^[1-9][0-9]{0,15}$/', $timestamp ) ) {
+				return 'malformed_v2';
+			}
+
+			$expected = hash_hmac( 'sha256', 'v2.' . $timestamp . '.' . $body, $secret );
+			if ( ! hash_equals( $expected, $signature_v2 ) ) {
+				return 'signature_mismatch';
+			}
+
+			return abs( time() - (int) $timestamp ) <= self::TIMESTAMP_TOLERANCE ? '' : 'stale_timestamp';
+		}
+
+		/**
+		 * Filter whether deliveries must carry the V2 signature and timestamp.
+		 *
+		 * Return false only for a sender that cannot send `QURL-Signature-V2`.
+		 *
+		 * @param bool $required Whether V2 is required. Default true.
+		 */
+		if ( apply_filters( 'wp_qurl_require_webhook_signature_v2', true ) ) {
+			return 'missing_v2';
+		}
+
+		$signature = (string) ( $headers['signature'] ?? '' );
 		if ( str_starts_with( $signature, 'sha256=' ) ) {
 			$signature = substr( $signature, 7 );
 		}
-		return (bool) preg_match( '/^[a-f0-9]{64}$/i', $signature )
-			&& hash_equals( hash_hmac( 'sha256', $body, $secret ), $signature );
+
+		$valid = (bool) preg_match( '/^[a-f0-9]{64}$/i', $signature )
+			&& hash_equals( hash_hmac( 'sha256', $body, $secret ), strtolower( $signature ) );
+
+		return $valid ? '' : 'signature_mismatch';
 	}
 }

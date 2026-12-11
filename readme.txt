@@ -4,99 +4,149 @@ Tags: qurl, layerv, security, access control, secure links, protected pages
 Requires at least: 6.3
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.22
+Stable tag: 1.6.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Protect pages with private qURL links. Visitors need a link from you to see them.
+Lock WordPress pages and open them only for people who use an authorized LayerV qURL.
 
 == Description ==
 
-WP qURL lets you hide a WordPress page and share it with a private [LayerV](https://layerv.ai/) qURL. Direct visits stay blocked. Someone who opens a valid qURL sees the full page, including the theme header and footer. You can also view the page yourself when you are logged in as the author.
+WP qURL protects WordPress pages with [LayerV](https://layerv.ai/) qURLs.
+
+A protected page is registered with LayerV as a **resource**. A **qURL** is a time-limited access link to that resource, created for one person. When that person opens the qURL, LayerV authorizes them and serves the page to them. The page on your site answers only the requests LayerV forwards for an authorized qURL, and logged-in users who can edit the page. Everyone else gets "Access denied", and the page is left out of search, feeds, the REST API and sitemaps.
+
+= How protection works =
+
+1. You turn on **Protect this page with qURL**. The plugin registers the page URL with LayerV as a resource, creates a random secret for that page, and stores it on the resource as its origin header.
+2. You create a qURL for the page. LayerV returns the qURL link once; you copy it and send it to the person it is for.
+3. The person opens the qURL link. LayerV checks that the qURL is active (not expired, revoked or consumed), starts a session, and requests the page from your site with the origin header attached.
+4. The plugin compares that header with the page's secret. A match shows the full page; anything else is refused with a 403.
+5. When the qURL expires, is revoked, or a one-time qURL is consumed, LayerV stops forwarding requests and the page is locked for that person again.
 
 = Features =
 
-* Hide a page so only a qURL (or you, when logged in) can open it
-* Make a qURL from the admin or from the page editor
-* Copy the link when you create it — it is not stored for later
-* Set how long a link lasts, whether it works once, and how many people can use it at once
-* See your protected pages and their qURLs in one list
-* Keep a visit history in your site timezone
-* Add a **Mint qURL** button to a page if you want people to make their own link
+* Protect a page: it opens only through an authorized qURL, or for logged-in users who can edit it
+* Each protected page is a LayerV resource with its own CRID and its own origin header secret
+* Create qURLs from the admin or the page editor, one per person, each with a label
+* Set when a qURL expires, the session duration, one-time use, and max sessions
+* Extend or revoke one qURL, or revoke a resource and all its qURLs
+* The qURL link is shown once and never stored
+* Access log filled by signed LayerV webhook events, which also keep each qURL's status current
+* Optional **Create qURL** block so visitors or logged-in users can create a one-time qURL for themselves
 
 = Requirements =
 
-* A [LayerV](https://layerv.ai/) account and API key
+* A [LayerV](https://layerv.ai/) account and an API key with the `qurl:read` and `qurl:write` scopes
 * WordPress 6.3+
-* PHP 8.0+
-* HTTPS on your site
+* PHP 8.0+ with OpenSSL
+* A site served over HTTPS that LayerV can reach from the internet
 
 == Installation ==
 
 1. Upload the `wp-qurl` folder to `/wp-content/plugins/`
 2. Activate the plugin
 3. Go to **qURLs → Settings** and paste your LayerV API key
-4. Click **Test key**
-5. Edit a page, turn on **Protect this page with qURL**, and save
-6. Make a qURL for that page under **qURLs → Mint qURL** (or use **Mint qURL for this page** in the editor)
-7. Share the qURL. Visiting the page URL directly stays blocked.
+4. Click **Test connection**
+5. Edit a page, turn on **Protect this page with qURL**, and update it. The meta box shows **Registered** once LayerV has the page's origin header.
+6. Create a qURL for the page under **qURLs → Create qURL** (or use **Create qURL for this page** in the editor)
+7. Copy the qURL link and send it to the person it is for. Opening the page URL directly stays blocked.
 
-= Visit history (optional) =
+= Access log (optional) =
 
 1. Go to **qURLs → Webhooks**
-2. Pick what you want recorded
-3. Click **Turn on logging**
-4. Open a qURL and check **qURLs → Access Log**
+2. Choose the events
+3. Click **Register webhook**
+4. Open a qURL and check **qURLs → Access log**
 
 == Frequently Asked Questions ==
 
-= Why is the qURL shown only once? =
+= What is a resource, and what is a qURL? =
 
-The link is only available when you create it. After you leave or reload the page, it cannot be shown again. Make a new qURL if you need another copy.
+A resource is the thing LayerV protects: here, one page URL. LayerV identifies it by a CRID that never changes. A qURL is an access link to a resource, with its own expiry, session duration and limits. One resource can have many qURLs, and revoking one does not affect the others.
 
-= Who can make qURLs? =
+= Why is the qURL link shown only once? =
 
-Administrators, editors, and authors. Administrators can manage everything; authors can make and manage their own links.
+LayerV returns the qURL link only when the qURL is created, and the plugin does not store it. If the link is lost, revoke that qURL and create a new one.
 
 = Who can see a protected page without a qURL? =
 
-You can, when you are logged in as the page author. People with full qURL admin access can too. Everyone else needs a qURL.
+Logged-in users who can edit that page, and users who can manage qURLs. Everyone else needs a qURL.
 
-= How do I protect a page? =
+= A protected page says “Not registered”. What does that mean? =
 
-1. Edit the page and turn on **Protect this page with qURL**
-2. Make a qURL for that page
-3. Share the qURL
+The page is locked, but LayerV does not yet hold its origin header, so no qURL can open it. Click **Register with LayerV** on the **qURLs** screen, or update the page. This also applies to pages protected with a version before 1.6.0 until they are registered once.
 
-Visiting the page URL directly stays blocked.
+= What is not protected? =
 
-= Can I put a “make a qURL” button on a page? =
+Only the page itself is locked. Files in the media library, and theme or plugin assets, keep their public URLs. A cache or CDN in front of the site must not cache protected pages; the plugin sends no-store headers and the usual do-not-cache signals for this.
 
-Yes. Add the **Mint qURL** block, choose the page the link should open, and publish. Defaults and who can use the button are under **qURLs → Settings**.
+= Who can create qURLs? =
+
+Administrators, editors and authors. Administrators manage every resource; other users manage the qURLs they created.
+
+= Can visitors create a qURL for themselves? =
+
+Yes. Add the **Create qURL** block, choose the page it should open, and publish. Who may use it, its daily limit and its expiry are under **qURLs → Settings**.
 
 = Do I need a new LayerV API key after an update? =
 
-No. Your saved key is kept. Leave the key field blank when you save other settings.
+No. The saved key is kept. Leave the API key field blank when you save other settings.
 
 == Developer Hooks ==
 
-* `wp_qurl_mint_args` — filter mint arguments before the API call
-* `wp_qurl_pre_mint` — short-circuit minting
-* `wp_qurl_minted` — action after a successful mint
-* `wp_qurl_user_can_mint_self` — filter frontend mint permission
-* `wp_qurl_resolve_endpoint` / `wp_qurl_is_endpoint_allowed` / `wp_qurl_allowed_mint_hosts` — endpoint validation
-* `wp_qurl_visitor_endpoints` — visitor-mint block endpoints
+* `wp_qurl_create_qurl_args` — filter the arguments before a qURL is created
+* `wp_qurl_pre_create_qurl` — short-circuit qURL creation
+* `wp_qurl_created` — action after a qURL is created; receives the one-time `qurl_link`
+* `wp_qurl_revoked` / `wp_qurl_resource_revoked` — actions after a qURL or a resource is revoked
+* `wp_qurl_can_view_protected_page` — filter whether the current request may see a protected page
+* `wp_qurl_origin_header_name` — filter the origin header name (default `X-Wp-Origin-Verify`)
+* `wp_qurl_origin_header_synced` — action after a page's origin header is set or rotated on LayerV
+* `wp_qurl_user_can_self_serve` — filter who may use the Create qURL block
+* `wp_qurl_resolve_endpoint` / `wp_qurl_is_endpoint_allowed` / `wp_qurl_allowed_target_hosts` — target URL validation for the block
+* `wp_qurl_visitor_endpoints` — block targets that visitors may create a qURL for
 * `wp_qurl_webhook_received` — action after a verified webhook event
+* `wp_qurl_log_page_served` — filter; return false to stop logging pages served through a qURL
+* `wp_qurl_require_webhook_signature_v2` — filter; return false to accept the older body-only signature
+
+The 1.5 hook names (`wp_qurl_mint_args`, `wp_qurl_pre_mint`, `wp_qurl_minted`, `wp_qurl_user_can_mint_self`, `wp_qurl_allowed_mint_hosts`) still run and are reported as deprecated.
 
 == Screenshots ==
 
-1. List of protected pages and their qURLs
-2. Mint qURL form
-3. Page detail with qURLs and visit history
-4. Settings and plan usage
+1. Protected pages and resources
+2. Create qURL form
+3. Resource with its qURLs and access log
+4. Settings and quota
 5. Page editor box to turn on protection
 
 == Changelog ==
+
+= 1.6.3 =
+* Fix: page-served entries were never written on sites whose access log table has a unique index on `delivery_id` (left by an early version). The database rejected each one as a duplicate of an older row without a delivery ID. Rows without a LayerV delivery ID now use their own event ID, which also stops a webhook event sent without `QURL-Delivery` from failing the same way.
+
+= 1.6.2 =
+* Access log: the screen shows how the last request for a protected page was handled: when a page was last served through a qURL and whether its log entry was written (with the database error if not), and when a request was last refused and why
+* Access log: if a page-served entry cannot be written, the next load tries again instead of waiting 10 minutes
+
+= 1.6.1 =
+* Access log: each time a protected page is served through a qURL it is logged as “Page served through qURL”, once per visitor per 10 minutes. LayerV does not always send `qurl.accessed` for URL resources, and 1.6.0 had stopped logging visits on the site.
+* Access log: a resource's log now matches its events by CRID and by public key, so events that carry only `resource_id` appear on the resource. Events without a CRID are stored with the CRID this site knows.
+* Access log: entries logged in the same second are listed newest first
+* Webhooks: the screen shows the last event received and, if one was rejected, why (missing or malformed V2 headers, signature mismatch, or clock difference)
+* New filter `wp_qurl_log_page_served` to turn off page-served logging
+
+= 1.6.0 =
+* Security: a protected page now opens only for requests that carry the page's LayerV origin header secret. Earlier versions unlocked on the `Referer` header, which any client can set. No cookie, referrer or IP address unlocks a page any more.
+* Each protected page is registered as a LayerV resource (`POST /v1/resources`) with its own origin header, and qURLs are created with `POST /v1/resources/{crid}/qurls`. The older `POST /v1/qurls` call now requires a resource name and was failing without one.
+* Extend and revoke use the resource-scoped qURL endpoints; a revocation LayerV reports as pending is treated as revoked
+* Webhooks are verified with `QURL-Signature-V2` and `QURL-Timestamp`, rejecting events older than five minutes and replays
+* Webhook events keep qURL status current: consumed, expired and revoked. Opening a resource also refreshes status and use counts from LayerV.
+* Terminology follows the LayerV docs: resource, CRID, qURL, qURL link, create, revoke, extend, label, session duration, max sessions, one-time use. “Mint”, “portal link” and “token” are gone from the interface.
+* New Create qURL field: resource name. New actions: Register with LayerV and Rotate secret.
+* Quota uses the current fields (active resources) instead of the deprecated active qURL fields
+* qURL links stored by old versions are erased, and the unused viewing-grants table is dropped
+* Durations and limits are validated against LayerV's ranges before the API is called
+* Renamed hooks: `wp_qurl_create_qurl_args`, `wp_qurl_pre_create_qurl`, `wp_qurl_created`, `wp_qurl_user_can_self_serve`, `wp_qurl_allowed_target_hosts`. The old names still work and are deprecated. REST routes are `/wp-qurl/v1/qurls` and `/wp-qurl/v1/qurls/status`; `/mint` and `/mint/status` remain as aliases.
 
 = 1.5.22 =
 * Rewrite admin, block, and blocked-page copy into short language for site editors
@@ -213,6 +263,18 @@ No. Your saved key is kept. Leave the key field blank when you save other settin
 * Role-based capabilities
 
 == Upgrade Notice ==
+
+= 1.6.3 =
+Fixes “Page served through qURL” entries not being written on sites upgraded from early versions.
+
+= 1.6.2 =
+Shows on the Access log screen how the last protected-page request was handled, to troubleshoot missing visit entries.
+
+= 1.6.1 =
+Fixes missing access log entries: visits through a qURL are logged again, and the Webhooks screen shows why a delivery was rejected.
+
+= 1.6.0 =
+Security release. Protected pages stay locked after the update and open through a qURL once each page is registered with LayerV: this runs in the background, and qURLs → Register with LayerV does it immediately. Existing qURLs for protected pages keep working after that. Webhook deliveries are now verified with QURL-Signature-V2.
 
 = 1.5.21 =
 Removes the unused Active Sessions views. Access Log remains the source of visit history.

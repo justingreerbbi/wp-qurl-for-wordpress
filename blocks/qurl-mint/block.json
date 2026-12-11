@@ -2,12 +2,12 @@
 	"$schema": "https://schemas.wp.org/trunk/block.json",
 	"apiVersion": 3,
 	"name": "wp-qurl/mint",
-	"version": "1.3.2",
-	"title": "Mint qURL",
+	"version": "1.6.0",
+	"title": "Create qURL",
 	"category": "widgets",
 	"icon": "admin-links",
-	"description": "A button that makes a private qURL for a page.",
-	"keywords": [ "qurl", "mint", "layerv", "secure", "link" ],
+	"description": "A button that creates a one-time-use qURL (access link) to a protected page for the person who clicks it.",
+	"keywords": [ "qurl", "layerv", "access link", "protected", "resource" ],
 	"textdomain": "wp-qurl",
 	"attributes": {
 		"endpoint": {
@@ -16,15 +16,15 @@
 		},
 		"buttonText": {
 			"type": "string",
-			"default": "Mint qURL"
+			"default": "Create qURL"
 		},
 		"successMessage": {
 			"type": "string",
-			"default": "Your qURL:"
+			"default": "Your qURL link:"
 		},
 		"loginMessage": {
 			"type": "string",
-			"default": "Log in to get your qURL."
+			"default": "Log in to create your qURL."
 		},
 		"allowVisitors": {
 			"type": "boolean",

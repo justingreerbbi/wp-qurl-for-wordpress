@@ -59,11 +59,15 @@
 	color: #155724;
 }
 
-.wp-qurl-status--revoked,
-.wp-qurl-status--expired,
-.wp-qurl-status--consumed {
+.wp-qurl-status--revoked {
 	background: #f8d7da;
 	color: #721c24;
+}
+
+.wp-qurl-status--expired,
+.wp-qurl-status--consumed {
+	background: #e2e3e5;
+	color: #383d41;
 }
 
 .wp-qurl-link-cell {
@@ -130,7 +134,44 @@
 	font-size: 12px;
 }
 
+.wp-qurl-actions {
+	margin-bottom: 1.5em;
+}
+
+.wp-qurl-row-form {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35em;
+	margin: 0 0.5em 0.25em 0;
+	vertical-align: middle;
+}
+
+.wp-qurl-meta-table {
+	border-collapse: collapse;
+}
+
+.wp-qurl-meta-table th {
+	text-align: left;
+	vertical-align: top;
+	padding: 4px 24px 4px 0;
+	white-space: nowrap;
+}
+
+.wp-qurl-meta-table td {
+	padding: 4px 0;
+	word-break: break-word;
+}
+
+.wp-qurl-meta-table .description {
+	margin: 4px 0 0;
+}
+
+.wp-qurl-table code {
+	font-size: 12px;
+}
+
 .wp-qurl-danger-zone {
+	margin-top: 3em;
 	border: 1px solid #d63638;
 	padding: 1em 1.5em;
 	background: #fcf0f1;

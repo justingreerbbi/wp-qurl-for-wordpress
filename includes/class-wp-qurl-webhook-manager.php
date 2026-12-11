@@ -15,12 +15,16 @@ defined( 'ABSPATH' ) || exit;
 class Webhook_Manager {
 
 	/**
-	 * Default events subscribed for WordPress access logging.
+	 * Default events subscribed for the access log and local qURL status.
+	 *
+	 * LayerV does not deliver `qurl.expired` and `resource.closed` yet;
+	 * subscribing now means they arrive once delivery begins.
 	 */
 	const DEFAULT_EVENTS = array(
 		'qurl.created',
 		'qurl.accessed',
 		'qurl.access_denied',
+		'qurl.updated',
 		'qurl.revoked',
 		'qurl.expired',
 		'qurl.token_exhausted',
@@ -61,17 +65,18 @@ class Webhook_Manager {
 		if ( empty( $events ) ) {
 			return array(
 				'success' => false,
-				'message' => __( 'Pick at least one event to record.', 'wp-qurl' ),
+				'message' => __( 'Select at least one event.', 'wp-qurl' ),
 			);
 		}
 
 		if ( ! $this->is_https_url( $url ) ) {
 			return array(
 				'success' => false,
-				'message' => __( 'Your site needs HTTPS for logging to work.', 'wp-qurl' ),
+				'message' => __( 'LayerV delivers webhooks to HTTPS URLs only. This site needs HTTPS.', 'wp-qurl' ),
 			);
 		}
 
+		// Creating a webhook has no idempotent replay, so look before creating another.
 		$existing = $this->find_webhook_for_url( $url );
 		if ( $existing ) {
 			return $this->link_existing_webhook( $existing, $events );
@@ -83,8 +88,8 @@ class Webhook_Manager {
 				'events'      => $events,
 				'description' => sprintf(
 					/* translators: %s: site URL */
-					__( 'WordPress WP qURL plugin — %s', 'wp-qurl' ),
-					home_url()
+					__( 'WP qURL plugin — %s', 'wp-qurl' ),
+					wp_parse_url( home_url(), PHP_URL_HOST )
 				),
 			)
 		);
@@ -99,7 +104,7 @@ class Webhook_Manager {
 		if ( empty( $result['webhook_id'] ) || empty( $result['secret'] ) ) {
 			return array(
 				'success' => false,
-				'message' => __( 'LayerV did not finish turning logging on. Try again.', 'wp-qurl' ),
+				'message' => __( 'LayerV did not return a webhook ID and signing secret. Try again.', 'wp-qurl' ),
 			);
 		}
 
@@ -107,7 +112,7 @@ class Webhook_Manager {
 
 		return array(
 			'success' => true,
-			'message' => __( 'Logging is on.', 'wp-qurl' ),
+			'message' => __( 'Webhook created. LayerV now sends events to this site.', 'wp-qurl' ),
 		);
 	}
 
@@ -122,7 +127,7 @@ class Webhook_Manager {
 		if ( '' === $webhook_id ) {
 			return array(
 				'success' => false,
-				'message' => __( 'Turn logging on first.', 'wp-qurl' ),
+				'message' => __( 'Create the webhook first.', 'wp-qurl' ),
 			);
 		}
 
@@ -130,7 +135,7 @@ class Webhook_Manager {
 		if ( empty( $events ) ) {
 			return array(
 				'success' => false,
-				'message' => __( 'Pick at least one event to record.', 'wp-qurl' ),
+				'message' => __( 'Select at least one event.', 'wp-qurl' ),
 			);
 		}
 
@@ -153,7 +158,7 @@ class Webhook_Manager {
 
 		return array(
 			'success' => true,
-			'message' => __( 'Saved.', 'wp-qurl' ),
+			'message' => __( 'Webhook events updated.', 'wp-qurl' ),
 		);
 	}
 
@@ -169,14 +174,14 @@ class Webhook_Manager {
 		if ( '' === $webhook_id ) {
 			return array(
 				'success' => false,
-				'message' => __( 'Turn logging on first.', 'wp-qurl' ),
+				'message' => __( 'Create the webhook first.', 'wp-qurl' ),
 			);
 		}
 
 		if ( ! $this->is_https_url( $url ) ) {
 			return array(
 				'success' => false,
-				'message' => __( 'Your site needs HTTPS.', 'wp-qurl' ),
+				'message' => __( 'LayerV delivers webhooks to HTTPS URLs only. This site needs HTTPS.', 'wp-qurl' ),
 			);
 		}
 
@@ -197,7 +202,7 @@ class Webhook_Manager {
 
 		return array(
 			'success' => true,
-			'message' => __( 'Synced.', 'wp-qurl' ),
+			'message' => __( 'Webhook URL updated.', 'wp-qurl' ),
 		);
 	}
 
@@ -211,7 +216,7 @@ class Webhook_Manager {
 		if ( '' === $webhook_id ) {
 			return array(
 				'success' => false,
-				'message' => __( 'Turn logging on first.', 'wp-qurl' ),
+				'message' => __( 'Create the webhook first.', 'wp-qurl' ),
 			);
 		}
 
@@ -226,7 +231,7 @@ class Webhook_Manager {
 		if ( empty( $result['secret'] ) ) {
 			return array(
 				'success' => false,
-				'message' => __( 'LayerV did not give us a new secret. Try again.', 'wp-qurl' ),
+				'message' => __( 'LayerV did not return a new signing secret. Try again.', 'wp-qurl' ),
 			);
 		}
 
@@ -234,7 +239,7 @@ class Webhook_Manager {
 
 		return array(
 			'success' => true,
-			'message' => __( 'New secret saved.', 'wp-qurl' ),
+			'message' => __( 'Webhook signing secret regenerated.', 'wp-qurl' ),
 		);
 	}
 
@@ -248,7 +253,7 @@ class Webhook_Manager {
 
 		if ( '' !== $webhook_id ) {
 			$result = $this->api->delete_webhook( $webhook_id );
-			if ( is_wp_error( $result ) && ! Service::is_already_gone( $result ) ) {
+			if ( is_wp_error( $result ) && ! Service::is_resource_gone( $result ) ) {
 				return array(
 					'success' => false,
 					'message' => $result->get_error_message(),
@@ -260,7 +265,7 @@ class Webhook_Manager {
 
 		return array(
 			'success' => true,
-			'message' => __( 'Logging is off.', 'wp-qurl' ),
+			'message' => __( 'Webhook deleted.', 'wp-qurl' ),
 		);
 	}
 
@@ -326,7 +331,7 @@ class Webhook_Manager {
 	 * @return array|null
 	 */
 	public function find_webhook_for_url( $url ) {
-		$webhooks = $this->api->list_webhooks( array( 'limit' => 100 ) );
+		$webhooks = $this->api->list_webhooks();
 		if ( is_wp_error( $webhooks ) || ! is_array( $webhooks ) ) {
 			return null;
 		}
@@ -356,7 +361,7 @@ class Webhook_Manager {
 		if ( '' === $webhook_id ) {
 			return array(
 				'success' => false,
-				'message' => __( 'Could not connect the existing LayerV logging setup.', 'wp-qurl' ),
+				'message' => __( 'The existing LayerV webhook could not be linked.', 'wp-qurl' ),
 			);
 		}
 
@@ -387,7 +392,7 @@ class Webhook_Manager {
 				'success' => false,
 				'message' => sprintf(
 					/* translators: %s: API error message. */
-					__( 'Logging is on, but a new secret could not be saved: %s', 'wp-qurl' ),
+					__( 'The webhook is linked, but its signing secret could not be regenerated: %s', 'wp-qurl' ),
 					$regen['message']
 				),
 			);
@@ -395,7 +400,7 @@ class Webhook_Manager {
 
 		return array(
 			'success' => true,
-			'message' => __( 'Logging is on.', 'wp-qurl' ),
+			'message' => __( 'Webhook created. LayerV now sends events to this site.', 'wp-qurl' ),
 		);
 	}
 
@@ -429,6 +434,7 @@ class Webhook_Manager {
 			'qurlaccessed'        => 'qurl.accessed',
 			'qurlaccess_denied'   => 'qurl.access_denied',
 			'qurltoken_exhausted' => 'qurl.token_exhausted',
+			'consumersubscribed'  => 'consumer.subscribed',
 			'quotawarning'        => 'quota.warning',
 			'quotaexceeded'       => 'quota.exceeded',
 			'tokenminted'         => 'token.minted',

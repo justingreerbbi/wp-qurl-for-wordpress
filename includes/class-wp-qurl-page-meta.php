@@ -10,7 +10,8 @@ namespace WP_QURL;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Registers and saves per-page qURL protection metadata.
+ * Registers and saves per-page qURL protection metadata, and remembers which
+ * LayerV resource (CRID) each protected page is registered as.
  */
 class Page_Meta {
 
@@ -20,9 +21,14 @@ class Page_Meta {
 	const META_PROTECTED = '_wp_qurl_protected';
 
 	/**
-	 * Post meta key: admit token appended to the LayerV target URL.
+	 * Post meta key: CRID of the resource this page is registered as.
 	 */
-	const META_ADMIT = '_wp_qurl_admit';
+	const META_CRID = '_wp_qurl_crid';
+
+	/**
+	 * Post meta key: target URL that resource was registered with.
+	 */
+	const META_TARGET = '_wp_qurl_target_url';
 
 	/**
 	 * Register hooks.
@@ -73,136 +79,72 @@ class Page_Meta {
 	}
 
 	/**
-	 * Stable admit token for a protected page.
+	 * CRID of the LayerV resource a page is registered as.
 	 *
-	 * LayerV URL resources redirect the browser to target_url after
-	 * verification and do not create origin sessions. WordPress therefore
-	 * puts this token on the LayerV target so a successful qURL visit is
-	 * distinguishable from a direct hit.
+	 * @param int $post_id Page ID.
+	 * @return string CRID, or empty string when the page is not registered yet.
+	 */
+	public static function crid( $post_id ) {
+		return sanitize_text_field( (string) get_post_meta( absint( $post_id ), self::META_CRID, true ) );
+	}
+
+	/**
+	 * Target URL the page's resource was registered with.
 	 *
 	 * @param int $post_id Page ID.
 	 * @return string
 	 */
-	public static function ensure_admit_token( $post_id ) {
+	public static function target_url( $post_id ) {
+		return (string) get_post_meta( absint( $post_id ), self::META_TARGET, true );
+	}
+
+	/**
+	 * Remember which resource a page is registered as.
+	 *
+	 * @param int    $post_id    Page ID.
+	 * @param string $crid       Resource CRID.
+	 * @param string $target_url Target URL the resource protects.
+	 */
+	public static function set_resource( $post_id, $crid, $target_url ) {
 		$post_id = absint( $post_id );
-		if ( ! $post_id ) {
-			return '';
-		}
-
-		$stored = (string) get_post_meta( $post_id, self::META_ADMIT, true );
-		if ( preg_match( '/^[A-Za-z0-9]{24,64}$/', $stored ) ) {
-			return $stored;
-		}
-
-		$token = wp_generate_password( 32, false, false );
-		update_post_meta( $post_id, self::META_ADMIT, $token );
-		return $token;
+		update_post_meta( $post_id, self::META_CRID, sanitize_text_field( $crid ) );
+		update_post_meta( $post_id, self::META_TARGET, esc_url_raw( $target_url ) );
 	}
 
 	/**
-	 * Replace the admit token so a leaked /qurl-in/ URL stops working.
+	 * Forget a page's resource, for example after the resource was revoked.
 	 *
 	 * @param int $post_id Page ID.
-	 * @return string
 	 */
-	public static function rotate_admit_token( $post_id ) {
+	public static function forget_resource( $post_id ) {
 		$post_id = absint( $post_id );
-		if ( ! $post_id ) {
-			return '';
-		}
-
-		delete_post_meta( $post_id, self::META_ADMIT );
-		return self::ensure_admit_token( $post_id );
+		delete_post_meta( $post_id, self::META_CRID );
+		delete_post_meta( $post_id, self::META_TARGET );
 	}
 
 	/**
-	 * LayerV target URL that includes the admit token.
+	 * Pages registered as a given resource.
 	 *
-	 * Query strings are stripped on URL-type LayerV redirects, so the
-	 * token is a path segment instead of a query argument.
-	 *
-	 * @param int $post_id Page ID.
-	 * @return string
+	 * @param string $crid Resource CRID.
+	 * @return int[]
 	 */
-	public static function admit_target_url( $post_id ) {
-		$token = self::ensure_admit_token( $post_id );
-		if ( ! $token ) {
-			return '';
+	public static function page_ids_for_crid( $crid ) {
+		global $wpdb;
+
+		$crid = sanitize_text_field( (string) $crid );
+		if ( '' === $crid ) {
+			return array();
 		}
 
-		return untrailingslashit( home_url( '/' . Grant::ADMIT_PATH . '/' . $token ) );
-	}
-
-	/**
-	 * Find a protected page whose admit token matches.
-	 *
-	 * @param string $token Admit token.
-	 * @return int
-	 */
-	public static function page_id_for_admit_token( $token ) {
-		$token = sanitize_text_field( $token );
-		if ( ! preg_match( '/^[A-Za-z0-9]{24,64}$/', $token ) ) {
-			return 0;
-		}
-
-		$found = get_posts(
-			array(
-				'post_type'              => 'page',
-				'post_status'            => 'publish',
-				'meta_key'               => self::META_ADMIT,
-				'meta_value'             => $token,
-				'posts_per_page'         => 1,
-				'fields'                 => 'ids',
-				'no_found_rows'          => true,
-				'update_post_meta_cache' => false,
-				'update_post_term_cache' => false,
+		$found = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value = %s LIMIT 20",
+				self::META_CRID,
+				$crid
 			)
 		);
 
-		$page_id = absint( $found[0] ?? 0 );
-		if ( ! $page_id ) {
-			return 0;
-		}
-
-		$stored = (string) get_post_meta( $page_id, self::META_ADMIT, true );
-		if ( ! $stored || ! hash_equals( $stored, $token ) ) {
-			return 0;
-		}
-
-		return Page_Meta::is_protected( $page_id ) ? $page_id : 0;
-	}
-
-	/**
-	 * Resolve a LayerV target URL that uses the admit path (or legacy query).
-	 *
-	 * @param string $url Target URL.
-	 * @return int
-	 */
-	public static function page_id_from_admit_url( $url ) {
-		$token = self::token_from_admit_url( $url );
-		return $token ? self::page_id_for_admit_token( $token ) : 0;
-	}
-
-	/**
-	 * Extract an admit token from a target URL.
-	 *
-	 * @param string $url Target URL.
-	 * @return string
-	 */
-	public static function token_from_admit_url( $url ) {
-		$path = (string) wp_parse_url( $url, PHP_URL_PATH );
-		if ( preg_match( '#/' . preg_quote( Grant::ADMIT_PATH, '#' ) . '/([A-Za-z0-9]{24,64})/?$#', $path, $matches ) ) {
-			return $matches[1];
-		}
-
-		$query = (string) wp_parse_url( $url, PHP_URL_QUERY );
-		if ( '' === $query ) {
-			return '';
-		}
-
-		wp_parse_str( $query, $vars );
-		$provided = sanitize_text_field( $vars[ Grant::ADMIT_QUERY ] ?? '' );
-		return preg_match( '/^[A-Za-z0-9]{24,64}$/', $provided ) ? $provided : '';
+		return array_values( array_filter( array_map( 'absint', (array) $found ) ) );
 	}
 
 	/**
@@ -215,7 +157,7 @@ class Page_Meta {
 
 		add_meta_box(
 			'wp-qurl-protection',
-			__( 'qURL Protection', 'wp-qurl' ),
+			__( 'qURL protection', 'wp-qurl' ),
 			array( __CLASS__, 'render_meta_box' ),
 			'page',
 			'side',
@@ -241,6 +183,9 @@ class Page_Meta {
 		wp_nonce_field( 'wp_qurl_page_meta', 'wp_qurl_page_meta_nonce' );
 
 		$protected  = self::is_protected( $post->ID );
+		$configured = Settings::is_configured();
+		$crid       = self::crid( $post->ID );
+		$synced     = $protected && Service::page_is_synced( $post->ID );
 		$permalink  = get_permalink( $post->ID );
 		$create_url = add_query_arg(
 			array(
@@ -257,48 +202,75 @@ class Page_Meta {
 			</label>
 		</p>
 		<p class="description">
-			<?php esc_html_e( 'Hides this page. Only you (when logged in) or someone with a qURL can see it.', 'wp-qurl' ); ?>
+			<?php esc_html_e( 'Locks this page. It opens only for a visitor who arrives through an authorized qURL, and for logged-in users who can edit it.', 'wp-qurl' ); ?>
 		</p>
 
-		<?php if ( Capabilities::current_user_can_create() && Settings::is_configured() ) : ?>
+		<?php if ( $protected ) : ?>
+			<p>
+				<strong><?php esc_html_e( 'Resource:', 'wp-qurl' ); ?></strong>
+				<?php if ( $synced ) : ?>
+					<span class="wp-qurl-status wp-qurl-status--active"><?php esc_html_e( 'Registered', 'wp-qurl' ); ?></span>
+				<?php else : ?>
+					<span class="wp-qurl-status wp-qurl-status--revoked"><?php esc_html_e( 'Not registered', 'wp-qurl' ); ?></span>
+				<?php endif; ?>
+			</p>
+			<?php if ( $crid ) : ?>
+				<p class="description">
+					<?php esc_html_e( 'CRID:', 'wp-qurl' ); ?>
+					<code title="<?php echo esc_attr( $crid ); ?>"><?php echo esc_html( substr( $crid, 0, 12 ) . '…' ); ?></code>
+				</p>
+			<?php endif; ?>
+			<?php if ( ! $synced ) : ?>
+				<p class="description">
+					<?php
+					echo esc_html(
+						$configured
+							? __( 'The page is locked, but no qURL can open it yet. Update the page to register it with LayerV, or create a qURL for it.', 'wp-qurl' )
+							: __( 'The page is locked, but no qURL can open it yet. Add your API key in qURLs → Settings.', 'wp-qurl' )
+					);
+					?>
+				</p>
+			<?php endif; ?>
+		<?php endif; ?>
+
+		<?php if ( $protected && Capabilities::current_user_can_create() && $configured ) : ?>
 			<p>
 				<a href="<?php echo esc_url( $create_url ); ?>" class="button button-secondary" target="_blank" rel="noopener">
-					<?php esc_html_e( 'Mint qURL for this page', 'wp-qurl' ); ?>
+					<?php esc_html_e( 'Create qURL for this page', 'wp-qurl' ); ?>
 				</a>
 			</p>
 			<p class="description">
-				<?php esc_html_e( 'Opens a new tab ready to make a link for this page. Copy the link when you see it — it only shows once.', 'wp-qurl' ); ?>
+				<?php esc_html_e( 'Opens a new tab ready to create a qURL for this page. Copy the qURL link when it appears — LayerV shows it only once.', 'wp-qurl' ); ?>
 			</p>
 		<?php endif; ?>
 		<?php
 	}
 
 	/**
-	 * Overview of resources and minted qURLs for this page.
+	 * List the qURLs created for this page, grouped by resource.
 	 *
 	 * @param \WP_Post $post Current page.
 	 */
 	public static function render_activity_meta_box( $post ) {
 		if ( ! self::is_protected( $post->ID ) ) {
-			echo '<p class="description">' . esc_html__( 'Turn on protection above to see links for this page.', 'wp-qurl' ) . '</p>';
+			echo '<p class="description">' . esc_html__( 'Turn on qURL protection to see the qURLs for this page.', 'wp-qurl' ) . '</p>';
 			return;
 		}
 
-		$tokens    = Database::get_tokens_for_page( $post->ID, false );
 		$resources = array();
 
-		foreach ( $tokens as $token ) {
-			$path_id = $token->crid ? $token->crid : $token->resource_id;
+		foreach ( Database::get_qurls_for_page( $post->ID, false ) as $qurl ) {
+			$path_id = $qurl->crid ? $qurl->crid : $qurl->resource_id;
 			if ( ! $path_id ) {
-				$path_id = 'local-' . (int) $token->id;
+				$path_id = 'local-' . (int) $qurl->id;
 			}
 			if ( ! isset( $resources[ $path_id ] ) ) {
 				$resources[ $path_id ] = array(
 					'path_id' => $path_id,
-					'tokens'  => array(),
+					'qurls'   => array(),
 				);
 			}
-			$resources[ $path_id ]['tokens'][] = $token;
+			$resources[ $path_id ]['qurls'][] = $qurl;
 		}
 
 		$template = WP_QURL_PATH . 'admin/views/page-overview.php';
@@ -332,10 +304,34 @@ class Page_Meta {
 
 		$protected = ! empty( $_POST['wp_qurl_protected'] );
 
-		if ( $protected ) {
-			update_post_meta( $post_id, self::META_PROTECTED, '1' );
-		} else {
+		if ( ! $protected ) {
+			// The resource and its qURLs are left alone; the page is simply public again.
 			delete_post_meta( $post_id, self::META_PROTECTED );
+			return;
+		}
+
+		update_post_meta( $post_id, self::META_PROTECTED, '1' );
+
+		// Register the page as a resource and give LayerV its origin header,
+		// so the page can be opened through a qURL. Until this succeeds the
+		// page stays locked for everyone but editors.
+		if ( 'publish' === $post->post_status && Settings::is_configured() && ! Service::page_is_synced( $post_id ) ) {
+			$result = ( new Service() )->ensure_page_resource( $post_id );
+			if ( is_wp_error( $result ) ) {
+				set_transient(
+					'wp_qurl_admin_notice_' . get_current_user_id(),
+					array(
+						'type'    => 'error',
+						'message' => sprintf(
+							/* translators: 1: page title, 2: error message */
+							__( '“%1$s” is locked, but it could not be registered with LayerV: %2$s', 'wp-qurl' ),
+							get_the_title( $post_id ),
+							$result->get_error_message()
+						),
+					),
+					5 * MINUTE_IN_SECONDS
+				);
+			}
 		}
 	}
 }

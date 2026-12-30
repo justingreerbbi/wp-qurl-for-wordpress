@@ -253,20 +253,43 @@ class Origin {
 			return false;
 		}
 
+		return self::request_matches( self::accepted_secrets( $page_id ) );
+	}
+
+	/**
+	 * Whether the current request carries one of the given origin header
+	 * secrets.
+	 *
+	 * Shared by protected pages and the sign-in gate.
+	 *
+	 * @param string[] $secrets Accepted secrets (64 hex characters each).
+	 * @return bool
+	 */
+	public static function request_matches( array $secrets ) {
 		$presented = self::request_value();
 		if ( '' === $presented ) {
 			return false;
 		}
 
 		$authorized = false;
-		foreach ( self::accepted_secrets( $page_id ) as $secret ) {
+		foreach ( $secrets as $secret ) {
 			// No early exit: compare against every accepted secret.
-			if ( hash_equals( $secret, $presented ) ) {
+			if ( is_string( $secret ) && '' !== $secret && hash_equals( $secret, $presented ) ) {
 				$authorized = true;
 			}
 		}
 
 		return $authorized;
+	}
+
+	/**
+	 * Decrypt a stored secret, returning it only when it has the expected shape.
+	 *
+	 * @param mixed $stored Encrypted value.
+	 * @return string
+	 */
+	public static function decrypt_secret( $stored ) {
+		return self::read_secret( $stored );
 	}
 
 	/**

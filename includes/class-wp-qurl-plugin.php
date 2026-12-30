@@ -51,12 +51,14 @@ class Plugin {
 
 		if ( is_admin() ) {
 			Admin::instance()->init();
+			( new Login_Lock_Admin() )->init();
 			Page_Meta::init();
 		}
 
 		Webhook::instance()->init();
 
 		( new Protector() )->init();
+		( new Login_Lock() )->init();
 
 		add_action( 'init', array( $this, 'maybe_sync_webhook_url' ), 20 );
 	}

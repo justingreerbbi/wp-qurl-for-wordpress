@@ -4,7 +4,7 @@ Tags: qurl, layerv, security, access control, secure links, protected pages
 Requires at least: 6.3
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.6.3
+Stable tag: 1.7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,6 +24,20 @@ A protected page is registered with LayerV as a **resource**. A **qURL** is a ti
 4. The plugin compares that header with the page's secret. A match shows the full page; anything else is refused with a 403.
 5. When the qURL expires, is revoked, or a one-time qURL is consumed, LayerV stops forwarding requests and the page is locked for that person again.
 
+= Secure WP: sign-in lock =
+
+Under **qURLs → Secure WP** you can lock the WordPress sign-in screen so it opens only through a qURL. Everyone else gets your theme's 404 page from wp-login.php. You still sign in with your password; the qURL only decides who can see the form. People who are already signed in are never affected.
+
+1. **Register the sign-in gate.** A hidden address on your site is registered with LayerV as its own resource, with its own origin header secret.
+2. **Create your login qURL.** A reusable qURL for the gate, valid for up to 30 days (LayerV's limit). It is shown once: save it in your password manager or as a bookmark. Extend it from the same screen before it expires.
+3. **Save your ways back in.** Create a one-time recovery code and note the wp-config.php line that turns the lock off, then confirm you saved them.
+4. **Test it.** In a private window, open your login qURL. You should land on the sign-in screen.
+5. **Turn the lock on.** The button stays disabled until the steps above are done and the test passed within the last hour. You stay signed in.
+
+Opening the login qURL takes you to the hidden gate through LayerV. The gate gives your browser a one-time pass and sends it to this site's wp-login.php, which sets a short sign-in cookie (15 minutes by default) so the form opens. Signing in through LayerV's own address cannot work, because WordPress's login cookie would belong to LayerV's address.
+
+While the lock is on, these keep working without a qURL: the password form of password-protected posts, password reset links and personal data request links that WordPress emails (when their key is valid), and signing out. The lost-password and registration forms need the qURL like the sign-in form. XML-RPC is blocked too, unless you turn that option off.
+
 = Features =
 
 * Protect a page: it opens only through an authorized qURL, or for logged-in users who can edit it
@@ -34,6 +48,7 @@ A protected page is registered with LayerV as a **resource**. A **qURL** is a ti
 * The qURL link is shown once and never stored
 * Access log filled by signed LayerV webhook events, which also keep each qURL's status current
 * Optional **Create qURL** block so visitors or logged-in users can create a one-time qURL for themselves
+* **Secure WP**: lock the WordPress sign-in screen so it opens only through a qURL
 
 = Requirements =
 
@@ -93,6 +108,20 @@ Yes. Add the **Create qURL** block, choose the page it should open, and publish.
 
 No. The saved key is kept. Leave the API key field blank when you save other settings.
 
+= I am locked out of the sign-in screen. How do I get back in? =
+
+Use any of these:
+
+* Your saved login qURL.
+* A new login qURL created in your LayerV dashboard for the “Sign in to …” resource.
+* Your recovery code: open `https://your-site/wp-login.php?wp_qurl_recovery=YOUR-CODE`. It works once; create a new one afterwards.
+* Add `define( 'WP_QURL_DISABLE_LOGIN_LOCK', true );` to wp-config.php, which turns the lock off.
+* Rename the `wp-qurl` plugin folder over SFTP, which turns the whole plugin off.
+
+= Does Secure WP work with other plugins that hide or move the login page? =
+
+Use one or the other. The lock guards wp-login.php, so Secure WP will not turn on while another plugin changes the sign-in address. Login forms that other plugins put on the front end (for example a shop's account page) are not covered.
+
 == Developer Hooks ==
 
 * `wp_qurl_create_qurl_args` — filter the arguments before a qURL is created
@@ -108,6 +137,11 @@ No. The saved key is kept. Leave the API key field blank when you save other set
 * `wp_qurl_webhook_received` — action after a verified webhook event
 * `wp_qurl_log_page_served` — filter; return false to stop logging pages served through a qURL
 * `wp_qurl_require_webhook_signature_v2` — filter; return false to accept the older body-only signature
+* `wp_qurl_login_lock_allow_request` — filter; return true to let a sign-in request through without a pass
+* `wp_qurl_login_pass_lifetime` — filter the sign-in cookie lifetime in seconds
+* `wp_qurl_login_lock_404_template` — filter the template used for blocked sign-in requests
+* `wp_qurl_login_lock_enabled` / `wp_qurl_login_lock_disabled` — actions when the lock is turned on or off
+* `WP_QURL_DISABLE_LOGIN_LOCK` — constant in wp-config.php; `true` turns the sign-in lock off
 
 The 1.5 hook names (`wp_qurl_mint_args`, `wp_qurl_pre_mint`, `wp_qurl_minted`, `wp_qurl_user_can_mint_self`, `wp_qurl_allowed_mint_hosts`) still run and are reported as deprecated.
 
@@ -120,6 +154,12 @@ The 1.5 hook names (`wp_qurl_mint_args`, `wp_qurl_pre_mint`, `wp_qurl_minted`, `
 5. Page editor box to turn on protection
 
 == Changelog ==
+
+= 1.7.0 =
+* New **Secure WP** screen: lock wp-login.php so it opens only through a qURL. Visitors without one get the theme's 404 page. Setup cannot lock you out: the lock turns on only after the sign-in gate is registered, a login qURL works in a private-window test, and a one-time recovery code is saved. `WP_QURL_DISABLE_LOGIN_LOCK` in wp-config.php turns it off.
+* Password-protected posts, valid password reset and privacy request links, and signing out keep working while the lock is on. XML-RPC is blocked by default while the lock is on.
+* Every admin screen reminds you when the lock is on and your last login qURL expires within five days.
+* New hooks: `wp_qurl_login_lock_allow_request`, `wp_qurl_login_pass_lifetime`, `wp_qurl_login_lock_404_template`, `wp_qurl_login_lock_enabled`, `wp_qurl_login_lock_disabled`
 
 = 1.6.3 =
 * Fix: page-served entries were never written on sites whose access log table has a unique index on `delivery_id` (left by an early version). The database rejected each one as a duplicate of an older row without a delivery ID. Rows without a LayerV delivery ID now use their own event ID, which also stops a webhook event sent without `QURL-Delivery` from failing the same way.
@@ -263,6 +303,9 @@ The 1.5 hook names (`wp_qurl_mint_args`, `wp_qurl_pre_mint`, `wp_qurl_minted`, `
 * Role-based capabilities
 
 == Upgrade Notice ==
+
+= 1.7.0 =
+Adds Secure WP, an optional sign-in lock that opens wp-login.php only through a qURL. It stays off until you set it up.
 
 = 1.6.3 =
 Fixes “Page served through qURL” entries not being written on sites upgraded from early versions.
